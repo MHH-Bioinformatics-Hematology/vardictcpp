@@ -324,12 +324,16 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
 
     while (sam_itr_next(fp, it, b) >= 0) {
         const bam1_core_t& c = b->core;
-        if (c.flag & BAM_FUNMAP) continue;
+        // SamView.read (-F filter, Java SamView.java:31) then RecordPreprocessor.preprocessRecord
+        // (117-124): -Q drops low-MAPQ reads, secondary reads are dropped unless -F is the string "0".
+        // Note: -O is NOT a read filter in Java (only Variant.isGoodVar uses it).
         if (cfg_.samFilterFlag != 0 && (c.flag & cfg_.samFilterFlag)) continue;
-        if ((double)c.qual < cfg_.mapqMin) continue;
+        if (cfg_.hasMappingQuality && (int)c.qual < cfg_.mappingQuality) continue;
+        if ((c.flag & BAM_FSECONDARY) && !cfg_.samFilterIsZeroStr) continue;
+        if (c.flag & BAM_FUNMAP) continue;
         if (c.n_cigar == 0 || c.l_qseq == 0) continue;
-        // Ignore supplementary alignments (they would skew coverage), as VarDict does.
-        if (c.flag & BAM_FSUPPLEMENTARY) continue;
+        // CigarParser.java:319: supplementary alignments are ignored unless -F is the string "0".
+        if ((c.flag & BAM_FSUPPLEMENTARY) && !cfg_.samFilterIsZeroStr) continue;
         bool reverse = (c.flag & BAM_FREVERSE) != 0;
         int mapq = c.qual;
 

@@ -51,6 +51,9 @@ struct Config {
     static constexpr double DISCPAIRQUAL = 35; // Configuration.DISCPAIRQUAL
     int numberNucleotideToExtend = 0; // -x
     int samFilterFlag = 0x504; // -F
+    bool samFilterIsZeroStr = false;      // -F given as the literal string "0" (Java samfilter.equals("0"))
+    bool hasMappingQuality = false;       // -Q given (Configuration.hasMappingQuality)
+    int mappingQuality = 0;               // -Q  read-level MAPQ filter (RecordPreprocessor.java:117)
     bool uniqueModeAlignment = false;     // -u  (Configuration.uniqueModeAlignmentEnabled)
     bool uniqueModeSecondInPair = false;  // -UN (Configuration.uniqueModeSecondInPairEnabled)
     bool performLocalRealignment = true; // -k (CigarModifier + realignment)

@@ -222,7 +222,8 @@ static int run(int argc, char** argv) {
     c.monomerMsiFrequency = dval("mfreq", "0.25");
     c.nonMonomerMsiFrequency = dval("nmfreq", "0.1");
     c.numberNucleotideToExtend = ival("x", "0");
-    if (has("F")) c.samFilterFlag = (int)std::strtol(opt["F"].c_str(), nullptr, 0);
+    if (has("F")) { c.samFilterFlag = (int)std::strtol(opt["F"].c_str(), nullptr, 0); c.samFilterIsZeroStr = opt["F"] == "0"; }
+    if (has("Q")) { c.hasMappingQuality = true; c.mappingQuality = ival("Q", "0"); }
     c.zeroBased = has("z");
     c.uniqueModeAlignment = has("u");
     c.uniqueModeSecondInPair = has("UN");
