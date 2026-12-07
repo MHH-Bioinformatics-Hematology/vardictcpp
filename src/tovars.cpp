@@ -9,7 +9,7 @@ namespace vardict {
 // 1 = biased, 2 = both strands well represented.
 static int strandBias(int fwd, int rev, int minBiasReads, double bias) {
     if (fwd + rev <= 12) {
-        return (fwd > 0 && rev > 0) ? 2 : 0;
+        return (fwd * rev > 0) ? 2 : 0;   // Java: forwardCount * reverseCount > 0 (two negatives count)
     }
     double tot = fwd + rev;
     bool ok = (fwd / tot >= bias) && (rev / tot >= bias) && fwd >= minBiasReads && rev >= minBiasReads;
@@ -580,7 +580,7 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
         // Variation's getDir counts at position -- NOT recomputed from the displayed RefFwd/RefRev,
         // which for insertions are re-sourced from the position+1 reference variation. If no reference
         // variant exists (varsCount==0), Java prepends "0".
-        std::string refBiasFlag = (refVar && refVar->varsCount > 0)
+        std::string refBiasFlag = (refVar && refVar->varsCount != 0)  // ToVarsBuilder.java:432: only varsCount == 0 is skipped; a negative count still gets its flag
             ? std::to_string(strandBias(refVar->varsCountOnForward, refVar->varsCountOnReverse,
                                         cfg.minBiasReads == 0 ? 2 : cfg.minBiasReads, cfg.bias))
             : "0";
@@ -1120,7 +1120,7 @@ std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region
         // Reference component of the strand-bias flag: the ref variant's OWN frozen flag (from its
         // getDir counts at position), NOT recomputed from the re-sourced RefFwd/RefRev. Identical to
         // callVariants (line 350) / ToVarsBuilder line 937-941.
-        std::string refBiasFlag = (refVar && refVar->varsCount > 0)
+        std::string refBiasFlag = (refVar && refVar->varsCount != 0)  // ToVarsBuilder.java:432: only varsCount == 0 is skipped; a negative count still gets its flag
             ? std::to_string(strandBias(refVar->varsCountOnForward, refVar->varsCountOnReverse,
                                         cfg.minBiasReads == 0 ? 2 : cfg.minBiasReads, cfg.bias))
             : "0";
