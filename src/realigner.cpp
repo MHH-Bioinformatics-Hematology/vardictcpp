@@ -4,6 +4,7 @@
 #include <vector>
 #include <string>
 #include <set>
+#include <unordered_set>
 #include <cmath>
 
 namespace vardict {
@@ -320,8 +321,22 @@ static Match findMatchRev(std::string seq, Reference& ref, int position, int dir
 
 // ---- soft-clip consensus (findconseq) -----------------------------------------------------------
 
-static std::string findconseq(Sclip& sc) {
-    if (!sc.sequence.empty() || sc.used) return sc.sequence; // sequence cached (may be "")
+// --adaptor (VarDictLauncher.java:105-117): 6-mer seeds of each adaptor, forward and reverse-complement.
+static std::unordered_set<std::string> g_adaptorForward, g_adaptorReverse;
+void setAdaptors(const std::vector<std::string>& adaptors) {
+    g_adaptorForward.clear(); g_adaptorReverse.clear();
+    for (const std::string& sequence : adaptors) {
+        for (int i = 0; i <= 6 && i + Reference::ADSEED < (int)sequence.size(); i++) {
+            std::string fwd = sequence.substr(i, Reference::ADSEED);
+            g_adaptorForward.insert(fwd);
+            g_adaptorReverse.insert(complementStr(reverseStr(fwd)));
+        }
+    }
+}
+
+// dir: 3 / 5 for the realignlgdel / realignlgins30 calls (VariationUtils.findconseq `dir`), else 0.
+static std::string findconseq(Sclip& sc, int dir = 0) {
+    if (sc.sequenceSet) return sc.sequence; // Java: sequence != null -> cached (may be "")
     int total = 0, match = 0;
     std::string seq;
     bool flag = false;
@@ -359,7 +374,13 @@ static std::string findconseq(Sclip& sc) {
         if (SEQ.size() >= 8 && (SEQ.substr(1, 7) == "AAAAAAA" || SEQ.substr(1, 7) == "TTTTTTT")) sc.used = true;
         if (islowcomplexseq(SEQ)) sc.used = true;
     }
+    // VariationUtils.java:136-146: drop a consensus that starts with an adaptor seed.
+    if (!SEQ.empty() && (int)SEQ.size() >= Reference::ADSEED) {
+        if (dir == 3) { if (g_adaptorForward.count(SEQ.substr(0, Reference::ADSEED))) SEQ.clear(); }
+        else if (dir == 5) { if (g_adaptorReverse.count(reverseStr(SEQ.substr(0, Reference::ADSEED)))) SEQ.clear(); }
+    }
     sc.sequence = SEQ;
+    sc.sequenceSet = true;
     return SEQ;
 }
 
@@ -991,7 +1012,7 @@ void realignlgdel(VariationData& vd, Reference& ref, const Config& cfg, const Re
         int cnt = sc5v.varsCount;
         if (cnt < cfg.minReads) break;
         if (sc5v.used) continue;
-        std::string seq = findconseq(sc5v);
+        std::string seq = findconseq(sc5v, 5);
         if (seq.empty() || (int)seq.size() < 7) continue;
         int bp = findbp(seq, p - 5, ref, -1, vd.chrLen, cfg.indelsize);
         std::string EXTRA;
@@ -1101,7 +1122,7 @@ void realignlgdel(VariationData& vd, Reference& ref, const Config& cfg, const Re
         int cnt = sc3v.varsCount;
         if (cnt < cfg.minReads) break;
         if (sc3v.used) continue;
-        std::string seq = findconseq(sc3v);
+        std::string seq = findconseq(sc3v, 3);
         if (seq.empty() || (int)seq.size() < 7) continue;
         int bp = findbp(seq, p + 5, ref, 1, vd.chrLen, cfg.indelsize);
         std::string EXTRA;
@@ -1229,7 +1250,7 @@ void realignlgins30(VariationData& vd, Reference& ref, const Config& cfg, const 
             if (sc3v.used) continue;
             if (p5 - p3 > maxReadLength * 2.5) continue;
             if (p3 - p5 > maxReadLength - 10) continue;
-            std::string seq5 = findconseq(sc5v), seq3 = findconseq(sc3v);
+            std::string seq5 = findconseq(sc5v, 5), seq3 = findconseq(sc3v, 3);
             if ((int)seq5.size() <= 10 || (int)seq3.size() <= 10) continue;
             if (!(cnt5 / (double)cnt3 >= 0.08 && cnt5 / (double)cnt3 <= 12)) continue;
             Match35 m = find35match(seq5, seq3);

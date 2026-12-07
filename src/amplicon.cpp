@@ -222,7 +222,7 @@ static void appendAmpliconRefRowFisher(std::string& out, const Config& cfg, cons
         0, 0, 0, 0, 0, 0, "", "0", "0;0", "0", 0, "0", 0,
         pvalue.c_str(), oddratio.c_str(),
         "0", "0", "0", "0", 0, "0", 0, "0", 0, 0,
-        "0", "0", seg.c_str(), "", 0, 0, noCoverage, 0);
+        "", "", seg.c_str(), "", 0, 0, noCoverage, 0);   // OutputVariant leftSequence/rightSequence default ""
     out += buf;
 }
 
@@ -304,7 +304,7 @@ static void appendAmpliconRefRow(std::string& out, const Config& cfg, const Regi
         0, 0, 0, 0, 0, 0,
         "", "0", "0;0", "0", 0, "0", 0,
         "0", "0", "0", "0", 0, "0", 0, "0", 0, 0,
-        "0", "0", seg.c_str(), "", 0, 0, noCoverage, 0);
+        "", "", seg.c_str(), "", 0, 0, noCoverage, 0);   // OutputVariant leftSequence/rightSequence default ""
     out += buf;
 }
 

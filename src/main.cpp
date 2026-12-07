@@ -46,7 +46,7 @@ static void usage() {
       "  Acted on: -G -b -N -n -R -c -S -E -g -x -d -z -k -f -r -B -q -Q -O -P -o -m -X -I -L -M -T -K -Y\n"
       "            -w -W -A -F -p -t -h -i -J -j -D -DP -3 -u -UN -U/--nosv --deldupvar -V -a -chimeric\n"
       "            -fisher -mfreq -nmfreq --chunk -th/--threads\n"
-      "  Accepted but without effect: -v -y -C -VS -s -e -Z -adaptor\n"
+      "  Accepted but without effect: -v -y -C -VS -s -e -Z\n"
       "  (-T is applied in the matching loop only; a few insertion rows still differ from Java.)\n"
       "  Somatic (paired) mode: -b 'tumor|normal' -N 'tumor|normal' (55-column output)\n"
       "  Amplicon (multiplex) mode: -a EDGE:FRACTION with an 8-column amplicon BED (38-column output)\n"
@@ -273,6 +273,12 @@ static int run(int argc, char** argv) {
         } catch (...) { c.ampEdge = 10; c.ampFraction = 0.95; }
     }
     c.fisher = has("fisher");
+    if (has("adaptor")) {   // CmdParser.java:166-168: comma-separated adaptor sequences
+        std::vector<std::string> ad; std::string cur; std::string a = opt["adaptor"];
+        for (char ch : a) { if (ch == ',') { ad.push_back(cur); cur.clear(); } else cur += ch; }
+        if (!cur.empty()) ad.push_back(cur);   // Java String.split drops trailing empties
+        setAdaptors(ad);
+    }
 
     // CmdParser.setFastaFile: -G absent falls back to a site default path (unusable here), so it is an error.
     c.ref = val("G", "");

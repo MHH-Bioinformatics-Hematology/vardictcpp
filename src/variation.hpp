@@ -53,6 +53,7 @@ struct Sclip : Variation {
     std::map<int, std::map<char,int>> nt;                          // pos -> base -> count
     std::map<int, std::map<char, std::shared_ptr<Variation>>> seq; // pos -> base -> Variation
     std::string sequence;
+    bool sequenceSet = false;   // Java: Sclip.sequence != null (findconseq result cached, even when empty)
     bool used = false;
     int start=0, end=0, mstart=0, mend=0, mlen=0, disc=0, softp=0;
     std::map<int,int> soft;

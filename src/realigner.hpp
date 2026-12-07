@@ -46,6 +46,8 @@ void filterSVStructures(VariationData& vd, int maxReadLength);
 // Marks its cluster used so findDELdisc does not re-emit it as a discordant-only estimate.
 void findDEL(VariationData& vd, Reference& ref, const Config& cfg, const Region& region,
              int maxReadLength, const SVReloadFn& reload);
+// --adaptor: seeds that disqualify a realignlgdel/realignlgins30 soft-clip consensus (VariationUtils.findconseq dir 3/5).
+void setAdaptors(const std::vector<std::string>& adaptors);
 void findDELdisc(VariationData& vd, Reference& ref, const Config& cfg, const Region& region, int maxReadLength);
 // StructuralVariantsProcessor.findINVdisc: <INV> from reciprocal discordant INV clusters only (after findDELdisc).
 void findINVdisc(VariationData& vd, Reference& ref, const Config& cfg, const Region& region, int maxReadLength);
