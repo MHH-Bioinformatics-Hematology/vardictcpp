@@ -516,7 +516,7 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                 for (int osi = 0; osi < r.offset; osi++) {
                     r.quals.push_back(bqual[readPos + osi]);
                     int cp = refPos + osi;
-                    if (cp >= rlo && cp <= rhi) out.refCoverage[cp]++;
+                    out.refCoverage[cp]++;
                 }
             }
             return r;
@@ -651,13 +651,13 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                         int shift = (isIns && s.find('&') != std::string::npos) ? 1 : 0;
                         for (int qi = 1; qi <= qbases - shift; ++qi) {
                             int cp = rpos - qi + 1;
-                            if (cp >= rlo && cp <= rhi) out.refCoverage[cp]++;
+                            out.refCoverage[cp]++;
                         }
                         if (startWithDeletion) {
                             out.positionToDeletionCount[pos][s]++;
                             for (int qi = 1; qi < ddlen; qi++) {
                                 int cp = rpos + qi;
-                                if (cp >= rlo && cp <= rhi) out.refCoverage[cp]++;
+                                out.refCoverage[cp]++;
                             }
                         }
                     }
@@ -740,7 +740,7 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                         for (int osi = 0; osi < offset; osi++) {
                             qsum += bqual[mbeg + osi]; qcount++;
                             int cp = rpos + osi;
-                            if (cp >= rlo && cp <= rhi) out.refCoverage[cp]++;
+                            out.refCoverage[cp]++;
                         }
                     }
                 }
