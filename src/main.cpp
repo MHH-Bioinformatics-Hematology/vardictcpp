@@ -44,9 +44,9 @@ static void usage() {
       "Usage: vardictcpp -G ref.fa -b in.bam [-N sample] [-R chr:s-e | BED] [options]\n"
       "  -N optional: derived from the BAM name as VarDictJava does (-n regex supported).\n"
       "  Acted on: -G -b -N -n -R -c -S -E -g -x -d -z -k -f -r -B -q -Q -O -P -o -m -X -I -L -M -T -K -Y\n"
-      "            -w -W -A -F -p -t -h -i -D -DP -3 -u -UN -U/--nosv --deldupvar -V -a -chimeric\n"
+      "            -w -W -A -F -p -t -h -i -J -j -D -DP -3 -u -UN -U/--nosv --deldupvar -V -a -chimeric\n"
       "            -fisher -mfreq -nmfreq --chunk -th/--threads\n"
-      "  Accepted but without effect: -v -y -C -VS -s -e -Z -J -j -adaptor\n"
+      "  Accepted but without effect: -v -y -C -VS -s -e -Z -adaptor\n"
       "  (-T is applied in the matching loop only; a few insertion rows still differ from Java.)\n"
       "  Somatic (paired) mode: -b 'tumor|normal' -N 'tumor|normal' (55-column output)\n"
       "  Amplicon (multiplex) mode: -a EDGE:FRACTION with an 8-column amplicon BED (38-column output)\n"
@@ -83,7 +83,16 @@ static double parseDoubleOr(const std::string& v, const std::string& what) {
     }
 }
 
-static std::vector<Region> loadBed(const Config& c) {
+// RegionBuilder.correctChromosome (RegionBuilder.java:211): resolve a requested contig name against the
+// FIRST BAM's header only. If the name is absent, strip a leading "chr", else prepend "chr". The result
+// is the name used for the reference fetch, the BAM query and the printed Chr column.
+static std::string correctChromosome(const BamReader& bam, const std::string& chr) {
+    if (bam.hasContig(chr)) return chr;
+    if (chr.rfind("chr", 0) == 0) return chr.substr(3);
+    return "chr" + chr;
+}
+
+static std::vector<Region> loadBed(const Config& c, const BamReader& bamHdr) {
     std::vector<Region> regs;
     std::ifstream in(c.bed);
     if (!in) throw std::runtime_error("cannot open BED file '" + c.bed + "'");
@@ -104,6 +113,7 @@ static std::vector<Region> loadBed(const Config& c) {
         }
         Region r;
         r.chr = f[c.colChr - 1];
+        r.chr = correctChromosome(bamHdr, r.chr);   // RegionBuilder.java:64
         if (r.chr.empty()) throw std::runtime_error(where + ": empty chromosome name in column " + std::to_string(c.colChr));
         int s = (int)parseIntOr(f[c.colStart - 1], where + " start (column " + std::to_string(c.colStart) + ")");
         int e = (int)parseIntOr(f[c.colEnd - 1], where + " end (column " + std::to_string(c.colEnd) + ")");
@@ -172,6 +182,24 @@ static double parseNumber(const std::string& v, const std::string& what) {
 static std::string cpuThreadsDefault() {
     unsigned n = std::thread::hardware_concurrency();
     return std::to_string(n ? n : 1);
+}
+
+// Iteration order of a java.util.HashMap<String,?> filled with `keys` (distinct, in insertion order):
+// ascending bucket index ((h ^ h>>>16) & (cap-1)), insertion order within a bucket (resize keeps it).
+static std::vector<std::string> javaHashMapOrder(const std::vector<std::string>& keys) {
+    size_t cap = 16;
+    while (keys.size() > cap * 3 / 4) cap *= 2;
+    std::vector<std::pair<size_t, size_t>> idx;  // (bucket, insertion index)
+    for (size_t i = 0; i < keys.size(); ++i) {
+        uint32_t h = 0;
+        for (unsigned char ch : keys[i]) h = 31 * h + ch;
+        h ^= h >> 16;
+        idx.emplace_back(h & (cap - 1), i);
+    }
+    std::sort(idx.begin(), idx.end());
+    std::vector<std::string> out;
+    for (auto& p : idx) out.push_back(keys[p.second]);
+    return out;
 }
 
 static int run(int argc, char** argv) {
@@ -298,6 +326,9 @@ static int run(int argc, char** argv) {
     c.performLocalRealignment = !has("k") || 1 == (optArgGiven["k"] ? ival("k", 1) : 1);
     c.doPileup = has("p");
     if (c.doPileup) { c.freq = -1; c.minReads = 0; }   // CmdParser.java:134-138
+    c.outputSplicing = has("i");
+    c.crisprCuttingSite = ival("J", 0);
+    c.crisprFilteringBp = ival("j", 0);
     c.removeDuplicates = has("t");
     c.printHeader = has("h");
     c.chimeric = has("chimeric");
@@ -400,7 +431,8 @@ static int run(int argc, char** argv) {
         if (!bin) { std::fprintf(stderr, "cannot open BED %s\n", c.bed.c_str()); return 1; }
         std::vector<std::string> raws; std::string line;
         while (std::getline(bin, line)) if (!line.empty() && line[0] != '#') raws.push_back(line);
-        auto segments = buildAmpRegions(raws, c);
+        BamReader bam0(c.bam);
+        auto segments = buildAmpRegions(raws, c, [&](const std::string& x){ return correctChromosome(bam0, x); });
         if (c.printHeader) printAmpliconHeader(stdout);
         Reference ref(c.ref);
         BamReader bam(c.bam);
@@ -441,7 +473,7 @@ static int run(int argc, char** argv) {
             throw std::runtime_error("invalid region '" + c.region +
                 "' for -R; expected chr:start-end, e.g. chr7:1-159138663");
         Region r;
-        r.chr = c.region.substr(0, colon);
+        { BamReader bam0(c.bam); r.chr = correctChromosome(bam0, c.region.substr(0, colon)); }  // RegionBuilder.java:188
         std::string ss = c.region.substr(colon + 1, dash - colon - 1);
         std::string es = c.region.substr(dash + 1);
         ss.erase(std::remove(ss.begin(), ss.end(), ','), ss.end());
@@ -457,7 +489,7 @@ static int run(int argc, char** argv) {
     } else if (!c.bed.empty()) {
         // VarDict only auto-zero-bases the 4-column *custom* format, which applies when -c is NOT set.
         // When -c/-S/-E/-g are given the BED is treated 1-based unless -z is passed explicitly.
-        regions = loadBed(c);
+        { BamReader bam0(c.bam); regions = loadBed(c, bam0); }
     } else {
         std::fprintf(stderr, "vardictcpp: no target given; pass a region (-R chr:start-end) or a BED file\n\n");
         usage();
@@ -491,34 +523,8 @@ static int run(int argc, char** argv) {
                 "'; check that the chromosome naming matches (e.g. 'chr7' vs '7')");
     }
 
-    // -i: SplicingMode. Only SAMFileParser + CigarParser run, and CigarParser prints "sample chr intron count"
-    // per region straight to System.out (no variant calling). Java's HashMap iteration order is reproduced.
-    if (has("i")) {
-        if (c.printHeader) std::printf("Sample\tChr\tIntron\tIntron count\n");
-        Reference ref(c.ref);
-        BamReader bam(c.bam);
-        for (const auto& region : regions) {
-            ref.load(region.chr, region.start, region.end, c.referenceExtension + c.numberNucleotideToExtend);
-            VariationData vd;
-            CigarParser(c, ref, bam).process(region, vd);
-            std::vector<std::pair<int, size_t>> order;   // (HashMap bucket, first-seen index)
-            size_t cap = 16;
-            while (vd.spliceCount.size() > cap * 3 / 4) cap *= 2;
-            for (size_t i = 0; i < vd.spliceCount.size(); ++i) {
-                int32_t h = 0;   // String.hashCode
-                for (unsigned char ch : vd.spliceCount[i].first) h = (int32_t)((uint32_t)h * 31u + ch);
-                uint32_t hh = (uint32_t)h; hh ^= hh >> 16;   // HashMap.hash
-                order.push_back({(int)(hh & (cap - 1)), i});
-            }
-            std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-            for (const auto& o : order)
-                std::printf("%s\t%s\t%s\t%d\n", c.sampleOut.c_str(), region.chr.c_str(),
-                            vd.spliceCount[o.second].first.c_str(), vd.spliceCount[o.second].second);
-        }
-        return 0;
-    }
-
-    if (c.printHeader) { if (c.somatic) printSomaticHeader(stdout); else printHeader(stdout); }
+    if (c.outputSplicing && c.printHeader) std::fputs("Sample\tChr\tIntron\tIntron count\n", stdout);  // SplicingMode.printHeader
+    else if (c.printHeader) { if (c.somatic) printSomaticHeader(stdout); else printHeader(stdout, c.crisprCuttingSite != 0); }
 
     // Process one region into a fresh output buffer. Each call uses its own Reference/CigarParser so
     // it is safe to run concurrently (htslib faidx/BAM handles are not shared across threads). vd is
@@ -591,6 +597,15 @@ static int run(int argc, char** argv) {
 
     auto processRegion = [&](const Region& region, Reference& ref, BamReader& bam, BamReader* bam2) {
         std::string buf;
+        if (c.outputSplicing) {
+            // SplicingMode: only the CigarParser pass; print intron counts in Java HashMap order.
+            ref.load(region.chr, region.start, region.end, 1200 + c.numberNucleotideToExtend);
+            VariationData vd;
+            CigarParser(c, ref, bam).process(region, vd);
+            for (const auto& key : javaHashMapOrder(vd.spliceOrder))
+                buf += c.sample + "\t" + region.chr + "\t" + key + "\t" + std::to_string(vd.spliceCount[key]) + "\n";
+            return buf;
+        }
         if (c.somatic) {
             // SomaticMode: run the pipeline on the tumor (BAM1) and normal (BAM2) separately, then
             // SomaticPostProcessModule compares the two per-position candidate sets. pos1 is built while

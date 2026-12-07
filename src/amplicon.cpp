@@ -13,7 +13,8 @@ namespace vardict {
 // ------------------------------------------------------------------------------------------------
 // RegionBuilder.buildAmpRegions
 // ------------------------------------------------------------------------------------------------
-std::vector<std::vector<Region>> buildAmpRegions(const std::vector<std::string>& segRaws, const Config& cfg) {
+std::vector<std::vector<Region>> buildAmpRegions(const std::vector<std::string>& segRaws, const Config& cfg,
+                                                      const std::function<std::string(const std::string&)>& fixChr) {
     // AMP_BED_ROW_FORMAT = new BedRowFormat(chr 0, start 1, end 2, thickStart 6, thickEnd 7, gene 3)
     std::map<std::string, std::vector<Region>> tsegs; // chr -> regions (insertion order preserved below)
     std::vector<std::string> chrOrder;
@@ -22,7 +23,7 @@ std::vector<std::vector<Region>> buildAmpRegions(const std::vector<std::string>&
         std::vector<std::string> f = splitRegex(line, cfg.delimiter);
         if (f.size() < 8) continue;
         Region r;
-        r.chr = f[0];
+        r.chr = fixChr ? fixChr(f[0]) : f[0];   // RegionBuilder.java:143 correctChromosome
         int start = std::stoi(f[1]);
         int end = std::stoi(f[2]);
         r.gene = f[3];
@@ -72,6 +73,7 @@ std::map<int, AmpVars> buildAmpVars(const Config& cfg, const Region& region,
         if (sp.hasRef) av.refVariant = std::move(sp.referenceVariant);
         auto covIt = vd.refCoverage.find(sp.position);
         av.refTotalCov = (covIt != vd.refCoverage.end()) ? covIt->second : 0;
+        if (cfg.doPileup) { av.hasRef = sp.hasRef; av.refVariant = sp.referenceVariant; av.refTotalCov = sp.referenceVariant.totalPosCoverage; }
         result[sp.position] = std::move(av);
     }
     return result;
@@ -170,7 +172,7 @@ static std::string getRndF(int d, double v) {
 static void appendAmpliconRowFisher(std::string& out, const Config& cfg, const Region& rg,
                                     const Variant& v, const std::string& seg,
                                     int goodVariantsCount, int totalVariantsCount, int noCoverage, bool flag) {
-    FisherExact fisher(v.refFwd, v.refRev, v.varFwd, v.varRev);
+    FisherExact fisher(v.refFwd, v.refRev, v.varFwd, v.varRev, cfg.vcf);
     std::string pvalue = getRndF(5, fisher.getPValue());
     std::string oddratio = fisher.getOddRatio();
     std::string af    = getRndF(4, rheF(4, v.frequency));
@@ -389,7 +391,7 @@ void appendAmpliconSegment(std::string& out, const Config& cfg, const std::vecto
             } else {
                 vcovs.push_back(0);
             }
-            if (vtmp && vtmp->hasRef) { Variant rv; rv.totalPosCoverage = vtmp->refTotalCov; ref.push_back(rv); }
+            if (vtmp && vtmp->hasRef) { Variant rv; if (cfg.doPileup) rv = vtmp->refVariant; else rv.totalPosCoverage = vtmp->refTotalCov; ref.push_back(rv); }
         }
 
         for (int t : vcovs) if (t < maxcov / (double)50) nocov++;
