@@ -1983,6 +1983,67 @@ void findDELdisc(VariationData& vd, Reference& ref, const Config& cfg, const Reg
     }
 }
 
+// StructuralVariantsProcessor.findINVdisc (java 1141-1334): <INV> from reciprocal same-orientation
+// discordant clusters only (no split reads needed). 5' pairs (svfinv5 x svrinv5) first, then 3' pairs
+// (svfinv3 x svrinv3); the matching reciprocal lists of the other end are marked used.
+void findINVdisc(VariationData& vd, Reference& ref, const Config& cfg, const Region& region, int maxReadLength) {
+    (void)region;
+    auto& NIV = vd.nonInsertionVariants;
+    const int SVFLANK = Config::SVFLANK;
+    auto run = [&](std::vector<Sclip>& fl, std::vector<Sclip>& rl, bool five,
+                   std::vector<Sclip>& m1, std::vector<Sclip>& m2) {
+        for (auto& f : fl) {
+            if (f.used) continue;
+            int cnt = f.varsCount, me = f.mend, ms = f.mstart, end = f.end, start = f.start;
+            double nm = f.numberOfMismatches, pmean = f.meanPosition, qmean = f.meanQuality, Qmean = f.meanMappingQuality;
+            if (five && !(Qmean / (double)cnt > Config::DISCPAIRQUAL)) continue;   // java 1160 (5' only)
+            for (auto& r : rl) {
+                if (r.used) continue;
+                int rcnt = r.varsCount, rstart = r.start, rms = r.mstart;
+                double rnm = r.numberOfMismatches, rpmean = r.meanPosition, rqmean = r.meanQuality, rQmean = r.meanMappingQuality;
+                if (!(rQmean / (double)rcnt > Config::DISCPAIRQUAL)) continue;
+                if (!(cnt + rcnt > cfg.minReads + 5)) continue;
+                bool ov = five ? isOverlapSV(end, me, rstart, rms, maxReadLength)
+                               : isOverlapSV(me, end, rms, rstart, maxReadLength);
+                if (!ov) continue;
+                int bp, pe;
+                if (five) { bp = std::abs((end + rstart) / 2); pe = std::abs((me + rms) / 2); }
+                else      { pe = std::abs((end + rstart) / 2); bp = std::abs((me + rms) / 2); }
+                int need = five ? pe : bp;
+                if (!ref.has(need)) ref.ensure(need - 150, need + 150, cfg.numberNucleotideToExtend + 300);
+                int len = pe - bp + 1;
+                std::string ins5 = reverseComplement(joinRef(ref, bp, bp + SVFLANK - 1));
+                std::string ins3 = reverseComplement(joinRef(ref, pe - SVFLANK + 1, pe));
+                std::string ins = ins3 + "<inv" + std::to_string(len - 2 * SVFLANK) + ">" + ins5;
+                if (len - 2 * SVFLANK <= 0) ins = reverseComplement(joinRef(ref, bp, pe));
+                Variation& vref = getVariation(NIV, bp, "-" + std::to_string(len) + "^" + ins);
+                f.used = true; r.used = true;
+                vref.pstd = true; vref.qstd = true;
+                Variation tmp;
+                tmp.varsCount = cnt + rcnt; tmp.highQualityReadsCount = cnt + rcnt;
+                tmp.varsCountOnForward = cnt; tmp.varsCountOnReverse = rcnt;
+                tmp.meanQuality = qmean + rqmean; tmp.meanPosition = pmean + rpmean;
+                tmp.meanMappingQuality = Qmean + rQmean; tmp.numberOfMismatches = nm + rnm;
+                adjCnt(vref, tmp);
+                SVInfo& sv = vd.svInfoAt[bp];
+                sv.type = "INV"; sv.pairs += cnt;
+                if (five) {
+                    { auto it = vd.softClips5End.find(start); if (it != vd.softClips5End.end()) sv.splits += it->second.varsCount; }
+                    { auto it = vd.softClips5End.find(ms);    if (it != vd.softClips5End.end()) sv.splits += it->second.varsCount; }
+                } else {
+                    { auto it = vd.softClips3End.find(end + 1); if (it != vd.softClips3End.end()) sv.splits += it->second.varsCount; }
+                    { auto it = vd.softClips3End.find(me + 1);  if (it != vd.softClips3End.end()) sv.splits += it->second.varsCount; }
+                }
+                sv.clusters++;
+                if (!vd.refCoverage.count(bp)) vd.refCoverage[bp] = 2 * cnt;
+                markSV(bp, pe, {&m1, &m2}, maxReadLength);
+            }
+        }
+    };
+    run(vd.svfinv5, vd.svrinv5, true, vd.svfinv3, vd.svrinv3);
+    run(vd.svfinv3, vd.svrinv3, false, vd.svfinv5, vd.svrinv5);
+}
+
 // StructuralVariantsProcessor.findDUPdisc (StructuralVariantsProcessor.java 1330-1608). Turns a
 // discordant duplication cluster (svfdup/svrdup) into a <DUP> at its breakpoint: refine the breakpoint
 // from the dominant soft clip's split-read match, build the "+<dup>" insertion, and fold the pair count

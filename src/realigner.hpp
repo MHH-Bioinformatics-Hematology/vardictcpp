@@ -47,6 +47,8 @@ void filterSVStructures(VariationData& vd, int maxReadLength);
 void findDEL(VariationData& vd, Reference& ref, const Config& cfg, const Region& region,
              int maxReadLength, const SVReloadFn& reload);
 void findDELdisc(VariationData& vd, Reference& ref, const Config& cfg, const Region& region, int maxReadLength);
+// StructuralVariantsProcessor.findINVdisc: <INV> from reciprocal discordant INV clusters only (after findDELdisc).
+void findINVdisc(VariationData& vd, Reference& ref, const Config& cfg, const Region& region, int maxReadLength);
 
 // StructuralVariantsProcessor.findDUPdisc: fold discordant-pair support into a <DUP> at the dup
 // cluster's breakpoint (a duplication whose split-read path never fired but whose read pairs and soft
