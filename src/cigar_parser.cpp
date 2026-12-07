@@ -742,10 +742,17 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                 if (offset > 0) desc += "&" + ssx;
                 // adjInsPos only for pure-ATGC insertion descriptors (BEGIN_ATGC_END); complex
                 // "#/^/&" descriptors keep the anchor at rpos-1.
-                if (desc.find_first_not_of("ACGT") == std::string::npos && !desc.empty())
-                    adjInsPos(p, desc, ref_);          // left-normalize insertion anchor in repeats
+                const int origAnchor = p;
+                int insShift = 0;                      // start - 1 - insertionPosition
+                if (p >= rlo && p <= rhi && desc.find('N') == std::string::npos &&
+                    desc.find_first_not_of("ACGT") == std::string::npos && !desc.empty()) {
+                    int ap = p; std::string adesc = desc;
+                    adjInsPos(ap, adesc, ref_);        // left-normalize insertion anchor in repeats
+                    // CigarParser.java:1017-1025: keep the shifted anchor only if the read index stays > 0
+                    if (qpos - 1 - (origAnchor - ap) > 0) { p = ap; desc = adesc; insShift = origAnchor - ap; }
+                }
                 std::string sig = "+" + desc;
-                if (p >= rlo && p <= rhi && desc.find('N') == std::string::npos) {
+                if (origAnchor >= rlo && origAnchor <= rhi && desc.find('N') == std::string::npos) {
                     int tp = foldPos(rpe);
                     // mean quality over the inserted segment plus any folded/appended bases (Java tmpq)
                     double tmpq = qsum / (qcount ? qcount : 1);
@@ -771,13 +778,15 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                     // read's own alignment start (Java processInsertion: `insertionPosition > position`),
                     // NOT the region start -- otherwise an insertion at the first position of a region
                     // wrongly keeps the anchor ref count (leaving a residual RefFwd/RefRev read).
-                    if (p > readStart && ref_.has(p) && bseq[qpos - 1] == ref_.at(p)) {
+                    // Java 1075-1084: the read index is shifted together with the (adjusted) anchor.
+                    const int insIdx = qpos - 1 - insShift;
+                    if (p > readStart && insIdx >= 0 && ref_.has(p) && bseq[insIdx] == ref_.at(p)) {
                         auto pit = out.nonInsertionVariants.find(p);
                         if (pit != out.nonInsertionVariants.end()) {
-                            auto vit = pit->second.find(std::string(1, bseq[qpos - 1]));
+                            auto vit = pit->second.find(std::string(1, bseq[insIdx]));
                             if (vit != pit->second.end()) {
                                 Variation& tv = vit->second;
-                                double bq = bqual[qpos - 1];
+                                double bq = bqual[insIdx];
                                 tv.varsCount--;
                                 tv.decDir(reverse);
                                 tv.meanPosition -= tp;
