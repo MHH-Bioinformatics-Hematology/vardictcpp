@@ -524,6 +524,31 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                 while (i < len) {
                     char ch1 = bseq[qpos];
                     if (ch1 == 'N') { rpos++; qpos++; rpe++; i++; continue; }
+                    // Fast path for the overwhelmingly common base: it equals the reference and is not within
+                    // vext of the end of the segment, so neither the MNV-growth loop nor the
+                    // indel-bridging (closerGood) branch below can fire. The generic code below would build
+                    // the single-base allele, find it, and count one base; do exactly that directly.
+                    if (ref_.has(rpos) && ref_.at(rpos) == ch1 &&
+                        (!cfg_.performLocalRealignment || (len - i) > cfg_.vext)) {
+                        if (rpos >= rlo && rpos <= rhi) {
+                            const double qf = bqual[qpos];
+                            const int tp = rpe < rlen - rpe ? rpe + 1 : rlen - rpe;
+                            Variation& v = out.nonInsertionVariants[rpos].base(ch1);
+                            if (!v.pstd && v.pp != 0 && tp != v.pp) v.pstd = true;
+                            if (!v.qstd && v.pq != 0 && qf != v.pq) v.qstd = true;
+                            v.varsCount++;
+                            v.incDir(reverse);
+                            v.meanPosition += tp;
+                            v.meanQuality += qf;
+                            v.meanMappingQuality += mapq;
+                            v.numberOfMismatches += nm - nmoff;
+                            v.pp = tp; v.pq = qf;
+                            if (qf >= cfg_.goodq) v.highQualityReadsCount++; else v.lowQualityReadsCount++;
+                            out.refCoverage[rpos]++;
+                        }
+                        rpos++; qpos++; rpe++; i++;
+                        continue;
+                    }
                     double q = bqual[qpos];
                     int qbases = 1;     // bases counted for reference coverage / position averaging
                     int qibases = 0;    // inserted bases counted only for quality averaging
