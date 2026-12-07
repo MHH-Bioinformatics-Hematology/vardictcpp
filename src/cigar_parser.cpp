@@ -517,7 +517,9 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                 int i = carryOffset;
                 while (i < len) {
                     char ch1 = bseq[qpos];
-                    if (ch1 == 'N') { rpos++; qpos++; rpe++; i++; continue; }
+                    if (ch1 == 'N') {   // CigarParser.java:395-404 (-K counts N bases in the total depth)
+                        if (cfg_.includeNInTotalDepth) out.refCoverage[rpos]++;
+                        rpos++; qpos++; rpe++; i++; continue; }
                     double q = bqual[qpos];
                     int qbases = 1;     // bases counted for reference coverage / position averaging
                     int qibases = 0;    // inserted bases counted only for quality averaging

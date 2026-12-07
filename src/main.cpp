@@ -234,7 +234,9 @@ static int run(int argc, char** argv) {
     c.numberNucleotideToExtend = ival("x", "0");
     if (has("F")) c.samFilterFlag = (int)std::strtol(opt["F"].c_str(), nullptr, 0);
     c.zeroBased = has("z");
+    c.includeNInTotalDepth = has("K");
     c.doPileup = has("p");
+    if (c.doPileup) { c.freq = -1; c.minReads = 0; }   // CmdParser.java:134-138: -p overrides -f and -r
     c.removeDuplicates = has("t");
     c.printHeader = has("h");
     c.chimeric = has("chimeric");

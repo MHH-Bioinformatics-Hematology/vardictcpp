@@ -73,6 +73,7 @@ std::map<int, AmpVars> buildAmpVars(const Config& cfg, const Region& region,
         av.hasRef = true;
         auto covIt = vd.refCoverage.find(sp.position);
         av.refTotalCov = (covIt != vd.refCoverage.end()) ? covIt->second : 0;
+        if (cfg.doPileup) { av.hasRef = sp.hasRef; av.refVariant = sp.referenceVariant; av.refTotalCov = sp.referenceVariant.totalPosCoverage; }
         result[sp.position] = std::move(av);
     }
     return result;
@@ -357,7 +358,7 @@ void appendAmpliconSegment(std::string& out, const Config& cfg, const std::vecto
             } else {
                 vcovs.push_back(0);
             }
-            if (vtmp && vtmp->hasRef) { Variant rv; rv.totalPosCoverage = vtmp->refTotalCov; ref.push_back(rv); }
+            if (vtmp && vtmp->hasRef) { Variant rv; if (cfg.doPileup) rv = vtmp->refVariant; else rv.totalPosCoverage = vtmp->refTotalCov; ref.push_back(rv); }
         }
 
         for (int t : vcovs) if (t < maxcov / (double)50) nocov++;
@@ -424,7 +425,7 @@ void appendAmpliconSegment(std::string& out, const Config& cfg, const std::vecto
                         if (vtmp && !vtmp->variants.empty()) {
                             badVariants.push_back({vtmp->variants[0], regStr});
                         } else if (vtmp && vtmp->hasRef) {
-                            Variant rv; rv.totalPosCoverage = vtmp->refTotalCov;
+                            Variant rv; if (cfg.doPileup) rv = vtmp->refVariant; else rv.totalPosCoverage = vtmp->refTotalCov;
                             badVariants.push_back({rv, regStr});
                         } else {
                             badVariants.push_back({Variant(), regStr});

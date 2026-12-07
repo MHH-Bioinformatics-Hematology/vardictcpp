@@ -252,6 +252,37 @@ static void reorderByJavaHashMap(std::vector<Variant>& result, const std::vector
     result.swap(out);
 }
 
+// ToVarsBuilder.createVariant for the reference allele followed by updateRefVariant (java:962-985): the
+// reference row printed by -p (and consumed by the amplicon pileup module).
+static Variant makePileupRef(const Config& cfg, const VariationData& vd, int position, char refBase,
+                             const Variation& rv, int hicov, int totalCov, int finalTotalCov,
+                             int refFwdOut, int refRevOut, const std::string& refBiasFlag, const std::string& svs) {
+    (void)cfg;
+    Variant r;
+    r.startPosition = r.endPosition = position;
+    r.refallele = r.varallele = std::string(1, refBase);
+    r.genotype = std::string(1, refBase) + "/" + std::string(1, refBase);
+    r.totalPosCoverage = finalTotalCov;
+    r.refFwd = refFwdOut; r.refRev = refRevOut;
+    r.bias = refBiasFlag + ";0";
+    r.pmean = roundN(rv.meanPosition / rv.varsCount, 1);
+    r.pstd = rv.pstd ? 1 : 0;
+    r.qmean = roundN(rv.meanQuality / rv.varsCount, 1);
+    r.qstd = rv.qstd ? 1 : 0;
+    r.mapq = roundN(rv.meanMappingQuality / rv.varsCount, 1);
+    r.qratio = rv.highQualityReadsCount / (rv.lowQualityReadsCount != 0 ? (double)rv.lowQualityReadsCount : 0.5);
+    r.hifreq = round4(hicov > 0 ? rv.highQualityReadsCount / (double)hicov : 0.0);
+    int ttc = totalCov;
+    if (rv.varsCount > totalCov && rv.extracnt > 0 && rv.varsCount - totalCov < rv.extracnt) ttc = rv.varsCount;
+    r.extrafreq = rv.extracnt != 0 ? rv.extracnt / (double)ttc : 0;
+    r.nm = roundN(rv.numberOfMismatches / rv.varsCount, 1);
+    r.hicnt = rv.highQualityReadsCount; r.hicov = hicov;
+    r.duprate = vd.duprate();
+    r.vartype = ""; r.svInfo = svs;
+    r.descriptionString = std::string(1, refBase);
+    return r;
+}
+
 std::vector<Variant> callVariants(const Config& cfg, const Region& region,
                                   const VariationData& vd, Reference& ref) {
     std::vector<Variant> result;
@@ -272,14 +303,31 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
     // alignedVariants put/remove history (ToVarsBuilder.java:93,151,161,285): 1 = put and kept,
     // 2 = put then removed by the maxfreq gate, 0 = never put.
     std::vector<std::pair<int,int>> mapOps;
+    // -p (pileup): the reference row of the current position (ToVarsBuilder.updateRefVariant) or, when the
+    // position has no reference variant, the null-record/default-Variant sentinels (SimplePostProcessModule).
+    bool pendingValid = false, pendingHasRef = false;
+    Variant pendingRef, pendingSentinel, pendingNull;
     auto sortSegment = [&]() {
-        if (segPos >= 0) segs.push_back({segPos, segStart, result.size()});
         std::sort(result.begin() + segStart + 0, result.end(), [](const Variant& a, const Variant& b) {
             double ka = roundHalfEven("0.0", a.qmean) * a.varsCount;
             double kb = roundHalfEven("0.0", b.qmean) * b.varsCount;
             if (ka != kb) return ka > kb;
             return a.descriptionString < b.descriptionString;
         });
+        if (pendingValid) {
+            // SimplePostProcessModule.accept lines 47-101.
+            size_t n = result.size() - segStart;
+            if (n == 0) {
+                result.push_back(pendingHasRef ? pendingRef : pendingSentinel);
+            } else if (n == 1 && result[segStart].rawStart != segPos) {
+                std::vector<Variant> pre;
+                if (pendingHasRef) pre.push_back(pendingRef);
+                else { pre.push_back(pendingNull); pre.push_back(pendingSentinel); }
+                result.insert(result.begin() + segStart, pre.begin(), pre.end());
+            }
+            pendingValid = false;
+        }
+        if (segPos >= 0) segs.push_back({segPos, segStart, result.size()});
         segStart = result.size();
     };
     for (int position : sortedPositions) {
@@ -403,7 +451,8 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
                 continue;
             }
         }
-        mapOps.push_back({position, 1});
+        const bool emptyPos = alleleMap.empty() && vd.insertionVariants.find(position) == vd.insertionVariants.end();
+        if (!emptyPos) mapOps.push_back({position, 1});   // java:103 skips empty positions before any put
 
         // createInsertion coverage reconciliation (Findings 2a,2c,2d) + collectReferenceVariants pos+1
         // swap (2b), computed read-only (vd is const): running over insertions in sorted order, the
@@ -462,9 +511,24 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
             }
         }
 
+        if (cfg.doPileup && !emptyPos) {
+            pendingValid = true;
+            std::string svs = isSVpos ? std::to_string(svIt->second.splits) + "-" + std::to_string(svIt->second.pairs) + "-" +
+                                        std::to_string(svIt->second.clusters) : std::string();
+            pendingNull = Variant();                     // SimpleOutputVariant(null, ...): java:22-24, OutputVariant:22-23
+            pendingNull.startPosition = pendingNull.endPosition = position;
+            pendingNull.bias = "0;0"; pendingNull.vartype = ""; pendingNull.genotype = "";
+            pendingNull.nullRecord = true; pendingNull.svInfo = svs;
+            pendingSentinel = Variant();                 // new Variant() (SimplePostProcessModule.java:78): genotype null prints "0"
+            pendingSentinel.vartype = ""; pendingSentinel.genotype = "0"; pendingSentinel.svInfo = svs;
+            pendingHasRef = refVar != nullptr;
+            if (refVar) pendingRef = makePileupRef(cfg, vd, position, refBase, *refVar, hicov, totalCov, finalTotalCov,
+                                                   refFwdOut, refRevOut, refBiasFlag, svs);
+        }
+
         for (const auto& [allele, v] : alleleMap) {
             if (allele.size() == 1 && allele[0] == refBase) continue; // skip pure reference
-            if (v.varsCount < cfg.minReads) continue;
+            if (!cfg.doPileup && v.varsCount < cfg.minReads) continue;   // -p: isGoodVar is bypassed (SimplePostProcessModule.java:85)
             // Match ToVarsBuilder.createVariant: the frequency (and extraFrequency) denominator is
             // ttcov, which is raised to varsCount when the variant is over-covered relative to the
             // position Depth but that excess is explained by extracnt (adjCnt-injected counts).
@@ -707,6 +771,7 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
             // VarDictJava, while the stored var.frequency stays raw for identical output formatting.
             { Variant probe = var; roundProbeForFilter(probe);
               if (!cfg.doPileup && !isGoodVar(cfg, probe, refHicnt, roundN(refMeanMapq, 1), vd.splice)) continue; }
+            var.rawStart = var.startPosition;   // start before SimplePostProcessModule.adjComplex (java:73 test)
             if (var.vartype == "Complex") adjComplexVar(var);   // SimplePostProcessModule.adjComplex
             var.descriptionString = allele;
             result.push_back(std::move(var));
@@ -724,7 +789,7 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
                 // createInsertion bumps hicov for EVERY insertion (no minReads skip there); the
                 // minReads/isGoodVar drop happens later, so the running max must see all insertions.
                 if (insHicov < v.highQualityReadsCount) insHicov = v.highQualityReadsCount;
-                if (v.varsCount < cfg.minReads) continue;
+                if (!cfg.doPileup && v.varsCount < cfg.minReads) continue;
                 // ToVarsBuilder.createInsertion divides by the per-insertion ttcov, NOT the position
                 // Depth: when varsCount > totalCov (over-coverage) ttcov rises to varsCount so AF caps at
                 // 1.0 instead of exceeding it.
@@ -823,7 +888,8 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
                 for (int i = 1; i <= 20; ++i) if (ref.has(var.endPosition + i)) var.rightseq += ref.at(var.endPosition + i);
                 { Variant probe = var; roundProbeForFilter(probe);
                   if (!cfg.doPileup && !isGoodVar(cfg, probe, refHicnt, roundN(refMeanMapq, 1), vd.splice)) continue; }
-                if (var.vartype == "Complex") adjComplexVar(var);   // SimplePostProcessModule.adjComplex
+                var.rawStart = var.startPosition;   // start before SimplePostProcessModule.adjComplex (java:73 test)
+            if (var.vartype == "Complex") adjComplexVar(var);   // SimplePostProcessModule.adjComplex
                 var.descriptionString = allele;
                 result.push_back(std::move(var));
             }
@@ -1025,6 +1091,20 @@ std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region
             for (int i = 1; i <= 20; ++i) if (ref.has(position + i)) rv.rightseq += ref.at(position + i);
             sp.referenceVariant = std::move(rv);
             sp.hasRef = true;
+        }
+        if (cfg.doPileup && cfg.amplicon) {
+            // AmpliconPostProcessModule input with -p: collectReferenceVariants always runs updateRefVariant
+            // (ToVarsBuilder.java:963), so the reference Variant is the full reference row; a position with
+            // neither variants nor reference variant gets `new Variant()` (java:955).
+            std::string svs = sp.sv;
+            if (refVar) {
+                sp.referenceVariant = makePileupRef(cfg, vd, position, refBase, *refVar, hicov, totalCov, finalTotalCov,
+                                                    refFwdOut, refRevOut, refBiasFlag, svs);
+                sp.hasRef = true;
+            } else {
+                sp.hasRef = false;
+                sp.noRefMarker = true;   // resolved after the variants are recorded
+            }
         }
 
         // Records a built variant into the position group with good flag + description string.
@@ -1354,6 +1434,7 @@ std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region
             return a.descriptionString < b.descriptionString;
         });
 
+        if (sp.noRefMarker && sp.variants.empty()) { sp.referenceVariant = Variant(); sp.referenceVariant.vartype = ""; sp.referenceVariant.genotype = "0"; sp.hasRef = true; }
         out.push_back(std::move(sp));
     }
     // Positions come from a std::map (nonInsertionVariants) and are already ascending; keep it explicit.

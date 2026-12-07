@@ -54,6 +54,7 @@ struct Config {
     bool performLocalRealignment = true; // -k (CigarModifier + realignment)
     bool chimeric = false;    // --chimeric
     static constexpr int LOWQUAL = 10;
+    bool includeNInTotalDepth = false; // -K
     bool doPileup = false;    // -p
     bool removeDuplicates = false; // -t
     int threads = 1;          // -th   (region-parallel; core is per-region single-threaded)
