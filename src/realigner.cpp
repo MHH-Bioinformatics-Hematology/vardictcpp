@@ -1,5 +1,7 @@
 #include "realigner.hpp"
 #include "util.hpp"
+#include "simd.hpp"
+#include <cstring>
 #include <algorithm>
 #include <vector>
 #include <string>
@@ -320,7 +322,7 @@ static Match findMatchRev(std::string seq, Reference& ref, int position, int dir
 
 // ---- soft-clip consensus (findconseq) -----------------------------------------------------------
 
-static std::string findconseq(Sclip& sc) {
+static const std::string& findconseq(Sclip& sc) {
     if (!sc.sequence.empty() || sc.used) return sc.sequence; // sequence cached (may be "")
     int total = 0, match = 0;
     std::string seq;
@@ -360,7 +362,7 @@ static std::string findconseq(Sclip& sc) {
         if (islowcomplexseq(SEQ)) sc.used = true;
     }
     sc.sequence = SEQ;
-    return SEQ;
+    return sc.sequence;
 }
 
 // ---- mismatch scanning (findMM5 / findMM3) -------------------------------------------------------
@@ -1140,20 +1142,40 @@ static Match35 find35match(const std::string& seq5, const std::string& seq3) {
     const int longMismatch = 2;
     int maxLen = 0, b3 = 0, b5 = 0;
     const int s5 = (int)seq5.size(), s3 = (int)seq3.size();
+    // Same scan as before, on contiguous buffers: r3[k] = seq3[s3-1-k] (so substr(seq3,-j-n,1) is
+    // r3[j-1+n]) and f5 = seq5 followed by a sentinel that always mismatches (the "" past the end).
+    // The loop bound n <= min(s3-j, s5-i) is the original `n + j <= s3 && i + n <= s5`.
+    std::string r3(seq3.rbegin(), seq3.rend());
+    std::string f5(seq5);
+    f5.push_back((char)0xFF);
+    const char* R3 = r3.data();
+    const char* F5 = f5.data();
+    // A start (i,j) can only qualify (n - nm > 8) if its first 9 aligned bases hold at most
+    // `longMismatch` mismatches: the third mismatch inside them stops the scan with n <= 8. Count those
+    // mismatches for every j of this i with 9 vectorisable byte passes, and run the scan only where
+    // the count is <= 2 (all other starts are rejected by the scan itself, so the result is identical).
+    static thread_local std::vector<unsigned char> W;
+    if ((int)W.size() < s3) W.resize((size_t)s3);
+    unsigned char* Wp = W.data();
     for (int i = 0; i < s5 - 8; ++i) {
+        if (s3 - 9 > 0) std::memset(Wp + 1, 0, (size_t)(s3 - 9));
+        for (int t = 0; t < 9; ++t) {
+            const char ft = F5[i + t];
+            const char* rr = R3 + t - 1;       // rr[j] == R3[j-1+t]
+            simd::add_neq(Wp, rr, ft, 1, s3 - 8);
+        }
         for (int j = 1; j < s3 - 8; ++j) {
+            if (Wp[j] > longMismatch) continue;
             int nm = 0, n = 0;
-            while (n + j <= s3 && i + n <= s5) {
-                // substr(seq3,-j-n,1) is the char at s3-(j+n) (always in range here); substr(seq5,i+n,1)
-                // is seq5[i+n], or "" when i+n==s5 -> represented by a sentinel that always mismatches.
-                char c3 = seq3[s3 - (j + n)];
-                char c5 = (i + n < s5) ? seq5[i + n] : (char)0xFF;
-                if (c3 != c5) nm++;
-                if (nm > longMismatch) break;
+            const int nmax = std::min(s3 - j, s5 - i);
+            const char* a = R3 + (j - 1);
+            const char* b = F5 + i;
+            while (n <= nmax) {
+                if (a[n] != b[n]) { if (++nm > longMismatch) break; }
                 n++;
             }
             if (n - nm > maxLen && n - nm > 8 && nm / (double)n < 0.1 &&
-                (n + j >= (int)seq3.size() || i + n >= (int)seq5.size())) {
+                (n + j >= s3 || i + n >= s5)) {
                 return { i, j, n - nm };
             }
         }
@@ -1188,7 +1210,8 @@ void realignlgins30(VariationData& vd, Reference& ref, const Config& cfg, const 
             if (sc3v.used) continue;
             if (p5 - p3 > maxReadLength * 2.5) continue;
             if (p3 - p5 > maxReadLength - 10) continue;
-            std::string seq5 = findconseq(sc5v), seq3 = findconseq(sc3v);
+            const std::string& seq5 = findconseq(sc5v);
+            const std::string& seq3 = findconseq(sc3v);
             if ((int)seq5.size() <= 10 || (int)seq3.size() <= 10) continue;
             if (!(cnt5 / (double)cnt3 >= 0.08 && cnt5 / (double)cnt3 <= 12)) continue;
             Match35 m = find35match(seq5, seq3);

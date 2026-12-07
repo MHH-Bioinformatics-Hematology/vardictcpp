@@ -32,6 +32,29 @@ inline const char* backend() {
 #endif
 }
 
+// w[j] += (rr[j] != ft) for j in [lo, hi), 16 bytes at a time (no reads outside [lo, hi)).
+inline void add_neq(unsigned char* w, const char* rr, char ft, int lo, int hi) {
+    int j = lo;
+#if defined(VDCPP_SIMD_SSE2)
+    const __m128i f = _mm_set1_epi8(ft);
+    const __m128i one = _mm_set1_epi8(1);
+    for (; j + 16 <= hi; j += 16) {
+        __m128i v  = _mm_loadu_si128(reinterpret_cast<const __m128i*>(rr + j));
+        __m128i ne = _mm_andnot_si128(_mm_cmpeq_epi8(v, f), one);   // 1 where different
+        __m128i a  = _mm_loadu_si128(reinterpret_cast<const __m128i*>(w + j));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(w + j), _mm_add_epi8(a, ne));
+    }
+#elif defined(VDCPP_SIMD_NEON)
+    const int8x16_t f = vdupq_n_s8(ft);
+    for (; j + 16 <= hi; j += 16) {
+        uint8x16_t v  = vreinterpretq_u8_s8(vld1q_s8(reinterpret_cast<const int8_t*>(rr + j)));
+        uint8x16_t ne = vshrq_n_u8(vmvnq_u8(vceqq_u8(v, vreinterpretq_u8_s8(f))), 7);
+        vst1q_u8(w + j, vaddq_u8(vld1q_u8(w + j), ne));
+    }
+#endif
+    for (; j < hi; ++j) w[j] = (unsigned char)(w[j] + (rr[j] != ft));
+}
+
 // ASCII upper-case in place: every byte in ['a','z'] has 0x20 cleared, all others untouched. This is
 // exactly what `for (c : s) c = toupper((unsigned char)c)` does for ASCII FASTA bases (the only bytes
 // faidx returns), 16 bytes at a time.
