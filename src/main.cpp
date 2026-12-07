@@ -224,6 +224,8 @@ static int run(int argc, char** argv) {
     c.numberNucleotideToExtend = ival("x", "0");
     if (has("F")) c.samFilterFlag = (int)std::strtol(opt["F"].c_str(), nullptr, 0);
     c.zeroBased = has("z");
+    c.uniqueModeAlignment = has("u");
+    c.uniqueModeSecondInPair = has("UN");
     c.doPileup = has("p");
     c.removeDuplicates = has("t");
     c.printHeader = has("h");

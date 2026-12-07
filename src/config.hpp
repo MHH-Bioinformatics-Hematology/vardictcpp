@@ -51,6 +51,8 @@ struct Config {
     static constexpr double DISCPAIRQUAL = 35; // Configuration.DISCPAIRQUAL
     int numberNucleotideToExtend = 0; // -x
     int samFilterFlag = 0x504; // -F
+    bool uniqueModeAlignment = false;     // -u  (Configuration.uniqueModeAlignmentEnabled)
+    bool uniqueModeSecondInPair = false;  // -UN (Configuration.uniqueModeSecondInPairEnabled)
     bool performLocalRealignment = true; // -k (CigarModifier + realignment)
     bool chimeric = false;    // --chimeric
     static constexpr int LOWQUAL = 10;

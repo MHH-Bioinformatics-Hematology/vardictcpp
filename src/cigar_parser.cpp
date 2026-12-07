@@ -457,6 +457,29 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
 
         int qpos = 0;           // 0-based query offset (includes soft-clip)
 
+        // CigarParser.skipOverlappingReads (Java 1887-1902, isReadsOverlap, isPairedAndSameChromosome):
+        // -u / -UN stop counting a read once its reference cursor lies inside the mate's span.
+        bool ovU = false, ovSecond = false;
+        long long ovSecondEnd = 0;
+        const int mateStart1 = c.mpos + 1;
+        if ((cfg_.uniqueModeAlignment || cfg_.uniqueModeSecondInPair) && (c.flag & BAM_FPAIRED) &&
+            c.mtid >= 0 && c.mtid == c.tid) {
+            ovU = cfg_.uniqueModeAlignment && !reverse;
+            if (cfg_.uniqueModeSecondInPair && (c.flag & BAM_FREAD2)) {
+                if (readStart >= mateStart1) {
+                    ovSecond = true;
+                    ovSecondEnd = (long long)mateStart1 + bam_cigar2rlen(c.n_cigar, rawcig) - 1;
+                } else if (mateStart1 <= (int)bam_endpos(b)) {
+                    ovSecond = true;
+                    ovSecondEnd = INT64_MAX;
+                }
+            }
+        }
+        const bool ovGate = ovU || ovSecond;
+        auto skipOverlap = [&](int cur) {
+            return (ovU && cur >= mateStart1) || (ovSecond && cur >= mateStart1 && (long long)cur <= ovSecondEnd);
+        };
+
         // VarDict read-position convention: position within the aligned read (M+I only, excluding
         // soft-clip), folded to the distance from the nearest read end. Precompute the aligned length.
         int rlen = 0;           // readLengthIncludeMatchingAndInsertions
@@ -500,6 +523,7 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
         };
 
         for (uint32_t k = 0; k < cigv.size(); ++k) {
+            if (ovGate && skipOverlap(rpos)) break;
             char op = cigv[k].second;
             int len = cigv[k].first;
             switch (op) {
@@ -640,6 +664,7 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                     if (startWithDeletion) rpos += ddlen;
                     rpos++; qpos++; rpe++;                        // advance past the current base (M: ref+read)
                     i++;
+                    if (ovGate && skipOverlap(rpos)) { k = (uint32_t)cigv.size(); break; }  // Java 620 `break processCigar`
                 }
                 carryOffset = 0;
                 if (moffset != 0) { carryOffset = moffset; qpos += moffset; rpos += moffset; rpe += moffset; }
