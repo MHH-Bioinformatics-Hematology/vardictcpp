@@ -307,6 +307,12 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
     if (tid < 0) { return true; }
 
     out.chrLen = hdr->target_len[tid];
+    // Dense per-position index over the region and the read overhang: the counting loop then finds a
+    // position's entry with one array load. First call on this VariationData only (reload passes reuse it).
+    if (out.nonInsertionVariants.empty() && out.refCoverage.empty()) {
+        out.nonInsertionVariants.setWindow(region.start - 1500, region.end + 1500);
+        out.refCoverage.setWindow(region.start - 1500, region.end + 1500);
+    }
     // Fetch reads overlapping the region (htslib is 0-based, end-exclusive).
     hts_itr_t* it = sam_itr_queryi(idx, tid, region.start - 1, region.end);
     bam1_t* b = bam_init1();

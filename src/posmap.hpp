@@ -79,6 +79,13 @@ public:
     iterator end() { return iterator(this, nodes_.size()); }
     const_iterator begin() const { return const_iterator(this, 0); }
     const_iterator end() const { return const_iterator(this, nodes_.size()); }
+    // Enable a dense index for positions [lo, hi]: lookups/inserts there are one array load instead of a
+    // hash probe. Positions outside the window keep using the hash index. Only valid while empty.
+    void setWindow(int lo, int hi) {
+        if (live_ != 0 || nodes_.size() != 0 || hi < lo || (int64_t)hi - lo > (4 << 20)) return;
+        dlo_ = lo;
+        dense_.assign((size_t)((int64_t)hi - lo + 1), -1);
+    }
     size_t size() const { return live_; }
     bool empty() const { return live_ == 0; }
 
@@ -102,6 +109,15 @@ public:
         return nodes_[i].kv.second;
     }
     V& operator[](int key) {
+        const uint32_t d = (uint32_t)(key - dlo_);
+        if (d < dense_.size()) {
+            int32_t& ix = dense_[d];
+            if (ix >= 0) return nodes_[ix].kv.second;
+            ix = (int32_t)nodes_.size();
+            nodes_.emplace_back(key);
+            ++live_;
+            return nodes_.back().kv.second;
+        }
         if (slots_.empty()) rehash(64);
         size_t mask = slots_.size() - 1;
         size_t h = hash(key) & mask;
@@ -129,9 +145,14 @@ public:
     void erase(iterator it) {
         size_t idx = it.index();
         int key = nodes_[idx].kv.first;
-        size_t mask = slots_.size() - 1;
-        for (size_t h = hash(key) & mask;; h = (h + 1) & mask) {
-            if (slots_[h].idx == (int32_t)idx) { slots_[h].idx = TOMB; break; }
+        const uint32_t d = (uint32_t)(key - dlo_);
+        if (d < dense_.size()) {
+            dense_[d] = -1;
+        } else {
+            size_t mask = slots_.size() - 1;
+            for (size_t h = hash(key) & mask;; h = (h + 1) & mask) {
+                if (slots_[h].idx == (int32_t)idx) { slots_[h].idx = TOMB; break; }
+            }
         }
         nodes_[idx].live = false;
         nodes_[idx].kv.second = V();     // release the value's storage
@@ -143,7 +164,7 @@ public:
         erase(it);
         return 1;
     }
-    void clear() { nodes_.clear(); slots_.clear(); used_ = 0; live_ = 0; }
+    void clear() { nodes_.clear(); slots_.clear(); dense_.clear(); used_ = 0; live_ = 0; }
 
 private:
     struct Slot { int key = 0; int32_t idx = EMPTY; };
@@ -151,6 +172,8 @@ private:
     // Identity hash: neighbouring positions land in neighbouring slots (cache-friendly sweeps along a read).
     static size_t hash(int key) { return (size_t)(uint32_t)key; }
     int32_t lookup(int key) const {
+        const uint32_t d = (uint32_t)(key - dlo_);
+        if (d < dense_.size()) return dense_[d];
         if (slots_.empty()) return -1;
         size_t mask = slots_.size() - 1;
         for (size_t h = hash(key) & mask;; h = (h + 1) & mask) {
@@ -172,6 +195,8 @@ private:
         slots_.swap(ns);
     }
     Nodes nodes_;
+    int dlo_ = 0;                     // optional dense window [dlo_, dlo_ + dense_.size())
+    std::vector<int32_t> dense_;      // position -> node index (-1 = absent) inside the window
     std::vector<Slot> slots_;
     size_t used_ = 0;     // non-EMPTY slots (live + tombstones)
     size_t live_ = 0;
