@@ -82,6 +82,8 @@ struct VariationData {
     // consults SOFTP2SV[p][0].used to skip a soft clip already claimed by a discordant SV cluster.
     std::map<int, std::vector<Sclip*>> SOFTP2SV;
     std::set<std::string> splice;               // intron junctions "start-end" from N CIGAR ops
+    std::vector<std::pair<std::string,int>> spliceCount;   // -i: junction -> N-op count, first-seen order
+    std::unordered_map<std::string,size_t> spliceIdx;      // key -> index into spliceCount
     int  maxReadLength = 0;
     int  chrLen = 0;            // length of the region's contig (for breakpoint bounds)
     long totalReads = 0;

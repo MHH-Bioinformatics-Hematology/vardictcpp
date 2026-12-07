@@ -488,6 +488,33 @@ static int run(int argc, char** argv) {
                 "'; check that the chromosome naming matches (e.g. 'chr7' vs '7')");
     }
 
+    // -i: SplicingMode. Only SAMFileParser + CigarParser run, and CigarParser prints "sample chr intron count"
+    // per region straight to System.out (no variant calling). Java's HashMap iteration order is reproduced.
+    if (has("i")) {
+        if (c.printHeader) std::printf("Sample\tChr\tIntron\tIntron count\n");
+        Reference ref(c.ref);
+        BamReader bam(c.bam);
+        for (const auto& region : regions) {
+            ref.load(region.chr, region.start, region.end, c.referenceExtension + c.numberNucleotideToExtend);
+            VariationData vd;
+            CigarParser(c, ref, bam).process(region, vd);
+            std::vector<std::pair<int, size_t>> order;   // (HashMap bucket, first-seen index)
+            size_t cap = 16;
+            while (vd.spliceCount.size() > cap * 3 / 4) cap *= 2;
+            for (size_t i = 0; i < vd.spliceCount.size(); ++i) {
+                int32_t h = 0;   // String.hashCode
+                for (unsigned char ch : vd.spliceCount[i].first) h = (int32_t)((uint32_t)h * 31u + ch);
+                uint32_t hh = (uint32_t)h; hh ^= hh >> 16;   // HashMap.hash
+                order.push_back({(int)(hh & (cap - 1)), i});
+            }
+            std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            for (const auto& o : order)
+                std::printf("%s\t%s\t%s\t%d\n", c.sampleOut.c_str(), region.chr.c_str(),
+                            vd.spliceCount[o.second].first.c_str(), vd.spliceCount[o.second].second);
+        }
+        return 0;
+    }
+
     if (c.printHeader) { if (c.somatic) printSomaticHeader(stdout); else printHeader(stdout); }
 
     // Process one region into a fresh output buffer. Each call uses its own Reference/CigarParser so

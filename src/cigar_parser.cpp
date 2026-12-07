@@ -956,7 +956,13 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
             case 'N':
                 // Intron: record the splice junction (CigarParser.processNotMatched). isGoodVar rejects
                 // a Deletion whose coordinates equal a splice junction (it is an intron, not a deletion).
-                out.splice.insert(std::to_string(rpos - 1) + "-" + std::to_string(rpos + len - 1));
+                {
+                    const std::string key = std::to_string(rpos - 1) + "-" + std::to_string(rpos + len - 1);
+                    out.splice.insert(key);
+                    auto si = out.spliceIdx.find(key);   // CigarParser.processNotMatched: spliceCount[key]++
+                    if (si != out.spliceIdx.end()) ++out.spliceCount[si->second].second;
+                    else { out.spliceIdx[key] = out.spliceCount.size(); out.spliceCount.push_back({key, 1}); }
+                }
                 rpos += len;
                 break;
             case 'S': {
