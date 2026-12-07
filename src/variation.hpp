@@ -88,12 +88,15 @@ public:
     using iterator = Iter<false>;
     using const_iterator = Iter<true>;
 
+    // Index of the one-base alleles A/C/G/T (the reference base and SNVs) so base() is one load.
+    static int baseCode(char c) { return c == 'A' ? 0 : c == 'C' ? 1 : c == 'G' ? 2 : c == 'T' ? 3 : -1; }
+
     VarMap() = default;
     VarMap(const VarMap& o) { copyFrom(o); }
-    VarMap(VarMap&& o) noexcept : head_(o.head_), n_(o.n_) { o.head_ = nullptr; o.n_ = 0; }
+    VarMap(VarMap&& o) noexcept : head_(o.head_), n_(o.n_) { std::memcpy(single_, o.single_, sizeof single_); o.head_ = nullptr; o.n_ = 0; std::memset(o.single_, 0, sizeof o.single_); }
     VarMap& operator=(const VarMap& o) { if (this != &o) { clear(); copyFrom(o); } return *this; }
     VarMap& operator=(VarMap&& o) noexcept {
-        if (this != &o) { clear(); head_ = o.head_; n_ = o.n_; o.head_ = nullptr; o.n_ = 0; }
+        if (this != &o) { clear(); head_ = o.head_; n_ = o.n_; std::memcpy(single_, o.single_, sizeof single_); o.head_ = nullptr; o.n_ = 0; std::memset(o.single_, 0, sizeof o.single_); }
         return *this;
     }
     ~VarMap() { clear(); }
@@ -129,10 +132,13 @@ public:
         n->next = *link;
         *link = n;
         ++n_;
+        if (k.size() == 1) { int bc = baseCode(k[0]); if (bc >= 0) single_[bc] = n; }
         return n->kv.second;
     }
     // Hot-path lookup for one-base alleles (the reference base and SNVs): no std::string construction.
     Variation& base(char c) {
+        const int bc = baseCode(c);
+        if (bc >= 0 && single_[bc]) return single_[bc]->kv.second;
         Node** link = &head_;
         const unsigned char uc = (unsigned char)c;
         for (; *link; link = &(*link)->next) {
@@ -147,6 +153,7 @@ public:
         n->next = *link;
         *link = n;
         ++n_;
+        if (bc >= 0) single_[bc] = n;
         return n->kv.second;
     }
     iterator erase(iterator it) {
@@ -154,6 +161,7 @@ public:
         Node** link = &head_;
         while (*link != target) link = &(*link)->next;
         *link = target->next;
+        if (target->kv.first.size() == 1) { int bc = baseCode(target->kv.first[0]); if (bc >= 0) single_[bc] = nullptr; }
         iterator nx(target->next);
         delete target;
         --n_;
@@ -168,6 +176,7 @@ public:
     void clear() {
         for (Node* n = head_; n;) { Node* nx = n->next; delete n; n = nx; }
         head_ = nullptr; n_ = 0;
+        std::memset(single_, 0, sizeof single_);
     }
 
 private:
@@ -183,10 +192,12 @@ private:
         for (Node* n = o.head_; n; n = n->next) {
             Node* c = new Node(n->kv.first, n->kv.second);
             *link = c; link = &c->next; ++n_;
+            if (c->kv.first.size() == 1) { int bc = baseCode(c->kv.first[0]); if (bc >= 0) single_[bc] = c; }
         }
     }
     Node* head_ = nullptr;
     size_t n_ = 0;
+    Node* single_[4] = {nullptr, nullptr, nullptr, nullptr};   // A,C,G,T one-base alleles
 };
 
 // variations/Mate.java
