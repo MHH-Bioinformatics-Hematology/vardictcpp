@@ -1685,9 +1685,7 @@ void filterSVList(std::vector<Sclip>& list, int maxReadLength,
             if (!(sv.varsCount / (double)sv.disc >= 0.35 && sv.varsCount >= 5)) sv.used = true;
         }
         // dominant soft-clip position (max count; lowest position on tie)
-        int bestp = 0, bestc = -1;
-        for (auto& [p, cnt] : sv.soft) if (cnt > bestc) { bestc = cnt; bestp = p; }
-        sv.softp = sv.soft.empty() ? 0 : bestp;
+        sv.softp = sv.soft.empty() ? 0 : dominantSoft(sv);
         // VariationRealigner.filterSV (l.201-205): register this cluster under its dominant soft clip.
         if (softp2sv && sv.softp != 0) (*softp2sv)[sv.softp].push_back(&sv);
     }
@@ -1751,9 +1749,7 @@ void findDEL(VariationData& vd, Reference& ref, const Config& cfg, const Region&
         return tv;
     };
     auto dominantSoftp = [](const Sclip& del) {
-        int softp = 0, bestc = -1;
-        for (auto& [p, cnt] : del.soft) if (cnt > bestc) { bestc = cnt; softp = p; }
-        return softp;
+        return del.soft.empty() ? 0 : dominantSoft(del);
     };
 
     // Forward DEL clusters (svfdel): reads anchor left, mates map far right; the 3' soft clip carries the
@@ -2063,11 +2059,7 @@ void findDUPdisc(VariationData& vd, Reference& ref, const Config& cfg, const Reg
         t.meanMappingQuality = Qf + Qr; t.numberOfMismatches = nf + nr;
         return t;
     };
-    auto domSoft = [](const std::map<int,int>& soft) {  // soft key with max count (Java sort by value desc)
-        int bestp = 0, bestc = -1;
-        for (auto& [p, c] : soft) if (c > bestc) { bestc = c; bestp = p; }
-        return bestp;
-    };
+    auto domSoft = [](const Sclip& dup) { return dominantSoft(dup); };  // Java stable sort by value desc
 
     // forward clusters (svfdup)
     for (auto& dup : vd.svfdup) {
@@ -2088,7 +2080,7 @@ void findDUPdisc(VariationData& vd, Reference& ref, const Config& cfg, const Reg
         double qmeanf = qmean, qmeanr = qmean, Qmeanf = Qmean, Qmeanr = Qmean;
         double pmeanf = pmean, pmeanr = pmean, nmf = nm, nmr = nm;
         if (!dup.soft.empty()) {
-            pe = domSoft(dup.soft);
+            pe = domSoft(dup);
             auto it3 = vd.softClips3End.find(pe);
             if (it3 == vd.softClips3End.end()) continue;
             if (it3->second.used) continue;
@@ -2149,7 +2141,7 @@ void findDUPdisc(VariationData& vd, Reference& ref, const Config& cfg, const Reg
         double qmeanf = qmean, qmeanr = qmean, Qmeanf = Qmean, Qmeanr = Qmean;
         double pmeanf = pmean, pmeanr = pmean, nmf = nm, nmr = nm;
         if (!dup.soft.empty()) {
-            bp = domSoft(dup.soft);
+            bp = domSoft(dup);
             auto it5 = vd.softClips5End.find(bp);
             if (it5 == vd.softClips5End.end()) continue;
             Sclip& cs5 = it5->second;
@@ -2209,7 +2201,7 @@ static void findINVsub(std::vector<Sclip>& svref, int dir, int side,
         if (inv.used) continue;
         if (inv.varsCount < cfg.minReads) continue;
         // dominant soft-clip position (max count; lowest position on tie), matching filterSV ordering.
-        int softp = 0; { int bestc = -1; for (auto& [p, cnt] : inv.soft) if (cnt > bestc) { bestc = cnt; softp = p; } }
+        int softp = inv.soft.empty() ? 0 : dominantSoft(inv);
         std::map<int, Sclip>& sclip = dir == 1 ? vd.softClips3End : vd.softClips5End;
 
         // Pull the reciprocal breakpoint's reference AND reads into the window if it lies outside it

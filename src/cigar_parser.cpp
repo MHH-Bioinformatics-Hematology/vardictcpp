@@ -79,8 +79,8 @@ static void addSVMate(Sclip& sd, int start_s, int end_e, int mateStart_ms, int m
     if (sd.mstart == 0 || sd.mstart >= mateStart_ms) sd.mstart = mateStart_ms;
     if (sd.mend == 0 || sd.mend <= mateEnd_me) sd.mend = mateStart_ms + rlen; // NB: mateStart+rlen, not mateEnd_me (VarDict addSV:2322)
     if (softp != 0) {
-        if (dir == 1) { if (std::abs(softp - sd.end) < 10) sd.soft[softp]++; }
-        else          { if (std::abs(softp - sd.start) < 10) sd.soft[softp]++; }
+        if (dir == 1) { if (std::abs(softp - sd.end) < 10) { if (sd.soft[softp]++ == 0) sd.softOrder.push_back(softp); } }
+        else          { if (std::abs(softp - sd.start) < 10) { if (sd.soft[softp]++ == 0) sd.softOrder.push_back(softp); } }
     }
 }
 
