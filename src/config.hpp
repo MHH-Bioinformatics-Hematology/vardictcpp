@@ -12,6 +12,7 @@ struct Config {
     std::string ref;          // -G  reference fasta (indexed)
     std::string sample;       // -N  (in somatic mode: tumor|normal sample names)
     std::string sample2;      // -N  normal sample name (part after '|')
+    std::string sampleOut;    // GlobalReadOnlyScope.sample: what column 1 of the TSV prints
     std::string bed;          // positional BED file (optional)
     std::string region;       // -R  chr:start-end (optional)
 
@@ -41,7 +42,10 @@ struct Config {
     int INSSIZE = 300;        // -w  expected insert size (SV discordant-pair threshold)
     int INSSTD = 100;         // -W  insert-size standard deviation
     int INSSTDAMT = 4;        // -A  number of insert-size SDs for the SV threshold
-    bool disableSV = false;   // --nosv
+    bool disableSV = false;   // -U / --nosv
+    bool deleteDuplicateVariants = false; // --deldupvar
+    bool hasMappingQuality = false;
+    int mappingQuality = 0;   // -Q  skip reads with MAPQ below this (RecordPreprocessor)
     static constexpr int EXTENSION = 5000;
     static constexpr int SVMAXLEN = 150000;
     static constexpr int SVFLANK = 50;

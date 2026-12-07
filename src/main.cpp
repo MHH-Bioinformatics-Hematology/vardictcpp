@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <set>
 #include <memory>
+#include <regex>
 
 #include "config.hpp"
 #include "var2vcf.hpp"
@@ -115,21 +116,61 @@ static std::vector<Region> loadBed(const Config& c) {
     return regs;
 }
 
-// VarDict's full option set (commons-cli). Value here = does the option take an argument.
-// Parsing mirrors commons-cli: options are `-name [value]` (single dash, names may be multi-char such
-// as th/VS/DP/mfreq/chimeric) or `--long`. Every VarDict option is accepted so any VarDict command line
-// parses; options this port does not act on are recorded but ignored (see below), and unsupported
-// *modes* error out rather than silently mis-call.
-static const std::map<std::string, bool> VARDICT_OPTS = {
-    {"A",1},{"B",1},{"DP",1},{"E",1},{"F",1},{"G",1},{"I",1},{"J",1},{"L",1},{"M",1},{"N",1},{"O",1},
-    {"P",1},{"Q",1},{"R",1},{"S",1},{"T",1},{"V",1},{"VS",1},{"W",1},{"X",1},{"Y",1},{"Z",1},{"a",1},
-    {"adaptor",1},{"b",1},{"c",1},{"d",1},{"e",1},{"f",1},{"g",1},{"j",1},{"m",1},{"mfreq",1},{"n",1},
-    {"nmfreq",1},{"o",1},{"q",1},{"r",1},{"s",1},{"w",1},{"x",1},{"chunk",1},{"th",1},{"threads",1},
-    {"k",1},   // -k 0/1 : perform local realignment (VarDict takes a value)
-    {"3",0},{"C",0},{"D",0},{"H",0},{"K",0},{"U",0},{"UN",0},{"chimeric",0},{"deldupvar",0},{"fisher",0},
-    {"h",0},{"i",0},{"p",0},{"t",0},{"u",0},{"v",0},{"y",0},{"z",0},{"?",0},
-    {"vcf",0},{"noend",0},{"vcfpass",0},{"vcfall",0},   // native VCF output (var2vcf port)
+// CmdParser.buildOptions + commons-cli 1.2 BasicParser. Every name (short or long, with 1 or 2 leading
+// hyphens, exactly as Parser.processOption strips them) maps to a canonical short option name.
+// arg: 0 = flag, 1 = required argument, 2 = optional argument (Option.hasOptionalArg(s)(1): -z, -k, -th).
+// Number-typed options are converted lazily by the accessors below, as CmdParser does with
+// getParsedOptionValue, so a malformed number is an error exactly where Java raises ParseException.
+struct OptDef { const char* canon; int arg; };
+static const std::map<std::string, OptDef> VARDICT_OPTS = {
+    // flags
+    {"H",{"H",0}},{"?",{"H",0}},{"h",{"h",0}},{"header",{"h",0}},{"v",{"v",0}},{"i",{"i",0}},{"splice",{"i",0}},
+    {"p",{"p",0}},{"C",{"C",0}},{"D",{"D",0}},{"debug",{"D",0}},{"t",{"t",0}},{"dedup",{"t",0}},{"3",{"3",0}},
+    {"K",{"K",0}},{"u",{"u",0}},{"UN",{"UN",0}},{"chimeric",{"chimeric",0}},{"deldupvar",{"deldupvar",0}},
+    {"fisher",{"fisher",0}},{"U",{"U",0}},{"nosv",{"U",0}},{"y",{"y",0}},{"verbose",{"y",0}},
+    // optional argument
+    {"z",{"z",2}},{"k",{"k",2}},{"th",{"th",2}},
+    // required argument
+    {"F",{"F",1}},{"a",{"a",1}},{"amplicon",{"a",1}},{"c",{"c",1}},{"G",{"G",1}},{"R",{"R",1}},{"d",{"d",1}},
+    {"n",{"n",1}},{"N",{"N",1}},{"b",{"b",1}},{"S",{"S",1}},{"E",{"E",1}},{"s",{"s",1}},{"e",{"e",1}},
+    {"g",{"g",1}},{"x",{"x",1}},{"f",{"f",1}},{"r",{"r",1}},{"B",{"B",1}},{"Q",{"Q",1}},{"q",{"q",1}},
+    {"m",{"m",1}},{"T",{"T",1}},{"trim",{"T",1}},{"X",{"X",1}},{"P",{"P",1}},{"Z",{"Z",1}},
+    {"downsample",{"Z",1}},{"o",{"o",1}},{"O",{"O",1}},{"V",{"V",1}},{"I",{"I",1}},{"M",{"M",1}},
+    {"VS",{"VS",1}},{"DP",{"DP",1}},{"default-printer",{"DP",1}},{"A",{"A",1}},{"W",{"W",1}},
+    {"insert-std",{"W",1}},{"w",{"w",1}},{"insert-size",{"w",1}},{"L",{"L",1}},{"Y",{"Y",1}},
+    {"ref-extension",{"Y",1}},{"adaptor",{"adaptor",1}},{"J",{"J",1}},{"crispr",{"J",1}},{"j",{"j",1}},
+    {"mfreq",{"mfreq",1}},{"nmfreq",{"nmfreq",1}},{"chunk",{"chunk",1}},
+    // vardictcpp extensions (not VarDictJava options)
+    {"threads",{"threads",1}},
+    {"vcf",{"vcf",0}},{"noend",{"noend",0}},{"vcfpass",{"vcfpass",0}},{"vcfall",{"vcfall",0}},
 };
+
+// Option.hasOption strips up to two leading hyphens (Util.stripLeadingHyphens).
+static std::string stripHyphens(const std::string& a) {
+    if (a.compare(0, 2, "--") == 0) return a.substr(2);
+    if (!a.empty() && a[0] == '-') return a.substr(1);
+    return a;
+}
+
+// TypeHandler.createNumber: a '.' means Double.valueOf, anything else Long.valueOf (so "1e-3" and "0x10"
+// are rejected, as is any trailing text). Number.intValue() truncates a double toward zero.
+static double parseNumber(const std::string& v, const std::string& what) {
+    try {
+        size_t pos = 0;
+        double r;
+        if (v.find('.') != std::string::npos) r = std::stod(v, &pos);
+        else r = (double)std::stoll(v, &pos, 10);
+        if (pos != v.size() || v.find_first_of("xXeEpP") != std::string::npos) throw std::invalid_argument(v);
+        return r;
+    } catch (const std::exception&) {
+        throw std::runtime_error(what + " expects a number, got '" + v + "'");
+    }
+}
+
+static std::string cpuThreadsDefault() {
+    unsigned n = std::thread::hardware_concurrency();
+    return std::to_string(n ? n : 1);
+}
 
 static int run(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
@@ -140,35 +181,54 @@ static int run(int argc, char** argv) {
         }
     }
     Config c;
-    std::map<std::string, std::string> opt;   // parsed options (name -> value; flags -> "")
+    std::map<std::string, std::string> opt;   // canonical option name -> value (first occurrence wins, as getOptionValue)
     std::vector<std::string> positional;
+    std::map<std::string, bool> optArgGiven;  // optional-argument options: was a value supplied?
 
+    // commons-cli 1.2 Parser.parse over BasicParser tokens: "--" ends options, "-" and non-hyphen tokens are
+    // arguments, any other hyphen token must be a known option (UnrecognizedOptionException otherwise).
+    // Parser.processArgs: an option argument is the next token unless that token is itself a known option.
+    auto isKnown = [&](const std::string& tok) { return VARDICT_OPTS.count(stripHyphens(tok)) != 0; };
+    bool eatRest = false;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
-        if (a.size() >= 1 && a[0] == '-' && a != "-") {
-            int d = 0; while (d < (int)a.size() && a[d] == '-') d++;   // strip 1 or 2 leading dashes
-            std::string name = a.substr(d);
-            std::string inlineVal;
+        if (eatRest) { positional.push_back(a); continue; }
+        if (a == "--") { eatRest = true; continue; }
+        if (a == "-" || a.empty() || a[0] != '-') { positional.push_back(a); continue; }
+        std::string name = stripHyphens(a);
+        std::string inlineVal;
+        bool hasInline = false;
+        auto it = VARDICT_OPTS.find(name);
+        if (it == VARDICT_OPTS.end()) {   // vardictcpp also takes --opt=value for long names
             auto eq = name.find('=');
-            if (eq != std::string::npos) { inlineVal = name.substr(eq + 1); name = name.substr(0, eq); }
-            auto it = VARDICT_OPTS.find(name);
-            if (it == VARDICT_OPTS.end()) {
-                std::fprintf(stderr, "vardictcpp: unknown option -%s\n", name.c_str());
-                usage(); return 1;
+            if (eq != std::string::npos && a.compare(0, 2, "--") == 0) {
+                auto it2 = VARDICT_OPTS.find(name.substr(0, eq));
+                if (it2 != VARDICT_OPTS.end() && it2->second.arg) {
+                    inlineVal = name.substr(eq + 1); hasInline = true; name = name.substr(0, eq); it = it2;
+                }
             }
-            if (it->second) { // takes an argument
-                if (!inlineVal.empty()) opt[name] = inlineVal;
-                else if (i + 1 < argc) opt[name] = argv[++i];
-                else { std::fprintf(stderr, "vardictcpp: option -%s requires a value\n", name.c_str()); return 1; }
-            } else opt[name] = "";
-        } else positional.push_back(a);
+        }
+        if (it == VARDICT_OPTS.end()) {
+            std::fprintf(stderr, "vardictcpp: unrecognized option: %s\n", a.c_str());
+            usage(); return 1;
+        }
+        const std::string canon = it->second.canon;
+        const int argKind = it->second.arg;
+        std::string value;
+        bool haveValue = false;
+        if (argKind) {
+            if (hasInline) { value = inlineVal; haveValue = true; }
+            else if (i + 1 < argc && !(argv[i + 1][0] == '-' && isKnown(argv[i + 1]))) { value = argv[++i]; haveValue = true; }
+            else if (argKind == 1) { std::fprintf(stderr, "vardictcpp: option %s requires a value\n", a.c_str()); return 1; }
+        }
+        if (!opt.count(canon)) opt[canon] = haveValue ? value : std::string();
+        if (argKind == 2) optArgGiven[canon] = haveValue;
     }
     auto has = [&](const char* k){ return opt.count(k) != 0; };
     auto val = [&](const char* k, const char* d){ auto it = opt.find(k); return it == opt.end() ? std::string(d) : it->second; };
-    // Validated numeric accessors: a bad user value (e.g. "-f abc") becomes a clear message naming the
-    // option instead of silently parsing to 0. Defaults are always well-formed, so they never throw.
-    auto ival = [&](const char* k, const char* d){ return (int)parseIntOr(val(k, d), std::string("option -") + k); };
-    auto dval = [&](const char* k, const char* d){ return parseDoubleOr(val(k, d), std::string("option -") + k); };
+    // CmdParser.getIntValue / getDoubleValue / getColumnValue: absent -> default, else the parsed Number.
+    auto dval = [&](const char* k, double d){ auto it = opt.find(k); return it == opt.end() ? d : parseNumber(it->second, std::string("option -") + k); };
+    auto ival = [&](const char* k, int d){ return (int)dval(k, (double)d); };
 
     // Amplicon (multiplex) mode: -a EDGE:FRACTION (GlobalReadOnlyScope.ampliconBasedCalling).
     if (has("a")) {
@@ -184,52 +244,64 @@ static int run(int argc, char** argv) {
     }
     c.fisher = has("fisher");
 
+    // CmdParser.setFastaFile: -G absent falls back to a site default path (unusable here), so it is an error.
     c.ref = val("G", "");
-    c.bam = val("b", "");
-    c.sample = val("N", "");
-    // Somatic (paired) mode: -b "tumor|normal" and -N "tumor|normal". Split on '|'.
+    const std::string bamRaw = val("b", "");   // Configuration.BamNames.bamRaw
+    c.bam = bamRaw;
+    // Somatic (paired) mode: -b "tumor|normal". BamNames splits on '|'.
     {
         auto pipe = c.bam.find('|');
         if (pipe != std::string::npos) {
             c.somatic = true;
             c.bam2 = c.bam.substr(pipe + 1);
             c.bam = c.bam.substr(0, pipe);
-            auto npipe = c.sample.find('|');
-            if (npipe != std::string::npos) {
-                c.sample2 = c.sample.substr(npipe + 1);
-                c.sample = c.sample.substr(0, npipe);
-            }
         }
     }
     c.region = val("R", "");
-    c.colChr = ival("c", "1");
-    c.colStart = ival("S", "2");
-    c.colEnd = ival("E", "3");
-    c.colGene = ival("g", "4");
-    c.freq = dval("f", "0.01");
+    c.colChr = ival("c", 1);
+    c.colStart = ival("S", 2);
+    c.colEnd = ival("E", 3);
+    c.colGene = ival("g", 4);
+    if (has("s")) ival("s", 0);   // -s/-e (segment columns) are validated like Java, not used by the port
+    if (has("e")) ival("e", 0);
+    c.freq = dval("f", 0.01);
     if (has("f")) c.freqText = val("f", "0.01");
-    c.minReads = ival("r", "2");
-    c.minBiasReads = ival("B", "2");
-    c.goodq = dval("q", "22.5");
-    c.mapqMin = dval("O", "0");
-    c.readPosFilter = ival("P", "5");
-    c.qratio = dval("o", "1.5");
-    c.lofreq = dval("V", "0.05");
-    c.vext = ival("X", "2");
-    c.mismatch = ival("m", "8");
-    c.indelsize = ival("I", "50");
-    c.SVMINLEN = ival("L", "1000");
-    c.monomerMsiFrequency = dval("mfreq", "0.25");
-    c.nonMonomerMsiFrequency = dval("nmfreq", "0.1");
-    c.numberNucleotideToExtend = ival("x", "0");
-    if (has("F")) c.samFilterFlag = (int)std::strtol(opt["F"].c_str(), nullptr, 0);
-    c.zeroBased = has("z");
+    c.minReads = ival("r", 2);
+    c.minBiasReads = ival("B", 2);
+    c.goodq = dval("q", 22.5);
+    c.mapqMin = dval("O", 0);
+    c.readPosFilter = ival("P", 5);
+    c.qratio = dval("o", 1.5);
+    c.lofreq = dval("V", 0.05);
+    c.vext = ival("X", 2);
+    c.mismatch = ival("m", 8);
+    c.indelsize = ival("I", 50);
+    c.SVMINLEN = ival("L", 1000);
+    c.INSSIZE = ival("w", 300);
+    c.INSSTD = ival("W", 100);
+    c.INSSTDAMT = ival("A", 4);
+    c.monomerMsiFrequency = dval("mfreq", 0.25);
+    c.nonMonomerMsiFrequency = dval("nmfreq", 0.1);
+    c.numberNucleotideToExtend = ival("x", 0);
+    // CmdParser: config.samfilter = cmd.getOptionValue("F", "0x504"), decoded by SamView with Integer.decode.
+    if (has("F")) {
+        const std::string& fs = opt["F"];
+        char* endp = nullptr;
+        long fv = std::strtol(fs.c_str(), &endp, 0);
+        if (fs.empty() || *endp != '\0') throw std::runtime_error("option -F expects an integer (decimal, 0x hex or 0 octal), got '" + fs + "'");
+        c.samFilterFlag = (int)fv;
+    }
+    // CmdParser: -z/-k take an optional 0/1 (getIntValue default 1); zeroBased = (value == 1).
+    if (has("z")) c.zeroBased = 1 == (optArgGiven["z"] ? ival("z", 1) : 1);
+    c.performLocalRealignment = !has("k") || 1 == (optArgGiven["k"] ? ival("k", 1) : 1);
     c.doPileup = has("p");
     c.removeDuplicates = has("t");
     c.printHeader = has("h");
     c.chimeric = has("chimeric");
-    if (has("k")) c.performLocalRealignment = std::atoi(val("k", "1").c_str()) != 0;
-    c.chunkSize = ival("chunk", "0");
+    c.disableSV = has("U");                   // -U / --nosv
+    c.deleteDuplicateVariants = has("deldupvar");
+    if (has("Q")) { c.hasMappingQuality = true; c.mappingQuality = ival("Q", 0); }
+    c.chunkSize = ival("chunk", 0);
     // --vcf: native var2vcf output (implies --fisher for the SBF/ODDRATIO columns). --noend / --vcfpass /
     // --vcfall mirror var2vcf's -E / -S / -A (which cannot reuse -E/-S/-A here, VarDict uses those letters).
     c.vcf = has("vcf");
@@ -237,14 +309,72 @@ static int run(int argc, char** argv) {
     c.vcfNoEnd = has("noend");
     c.vcfPassOnly = has("vcfpass");
     c.vcfAll = has("vcfall");
-    c.threads = std::max(1, ival(has("threads") ? "threads" : "th", "1"));
-    if (has("H") || has("?")) { usage(); return 0; }
+    // CmdParser.readThreadsCount: -th without a value = available processors; threads = max(that, 1).
+    if (has("threads")) c.threads = std::max(1, ival("threads", 1));
+    else if (has("th")) c.threads = std::max(1, optArgGiven["th"] ? ival("th", 1) : std::stoi(cpuThreadsDefault()));
+    else c.threads = 1;
+    if (has("H")) { usage(); return 0; }
 
-    bool zeroBasedSet = has("z");
+    // Sample names: VarDictLauncher.getSampleNames / getSampleNamesSomatic.
+    {
+        std::string regexp;
+        bool haveRegexp = false;
+        if (has("n")) {   // CmdParser: strip one leading and one trailing '/'
+            regexp = opt["n"];
+            if (!regexp.empty() && regexp[0] == '/') regexp.erase(0, 1);
+            if (!regexp.empty() && regexp.back() == '/') regexp.pop_back();
+            haveRegexp = true;   // Java: sampleNameRegexp != null (an empty one still counts for the somatic branch)
+        }
+        const bool haveN = has("N");
+        auto firstGroup = [](const std::regex& rx, const std::string& text, std::string& out) {
+            std::smatch m;
+            if (std::regex_search(text, m, rx) && m.size() > 1) { out = m[1].str(); return true; }
+            return false;
+        };
+        std::string sample, samplem;   // samplem: GlobalReadOnlyScope.samplem (never printed)
+        bool haveSample = false;
+        if (haveN) { sample = opt["N"]; haveSample = true; }
+        else {
+            // Patterns.SAMPLE_PATTERN / SAMPLE_PATTERN2 (the unescaped '.' there matches any character).
+            static const std::regex SAMPLE_PATTERN(R"(([^\/\._]+).sorted[^\/]*.bam)");
+            haveSample = (!haveRegexp || regexp.empty()) ? firstGroup(SAMPLE_PATTERN, bamRaw, sample)
+                                                        : firstGroup(std::regex(regexp), bamRaw, sample);
+        }
+        if (!haveSample) {
+            static const std::regex SAMPLE_PATTERN2(R"(([^\/]+)[_\.][^\/]*bam)");
+            haveSample = firstGroup(SAMPLE_PATTERN2, bamRaw, sample);
+        }
+        if (!haveSample) sample = "null";   // Java prints the null String
+        c.sampleOut = sample;
+        if (c.somatic && !c.region.empty()) {   // only with -R (VarDictLauncher.initResources)
+            if (haveRegexp) {
+                std::regex rn(regexp);
+                std::string g;
+                if (firstGroup(rn, c.bam, g)) sample = g;
+                if (firstGroup(rn, c.bam2, g)) samplem = g;
+            } else if (haveN) {
+                // String.split("\\|"): trailing empty strings are dropped
+                std::vector<std::string> parts; std::string cur;
+                for (char ch : opt["N"]) { if (ch == '|') { parts.push_back(cur); cur.clear(); } else cur += ch; }
+                parts.push_back(cur);
+                while (!parts.empty() && parts.back().empty()) parts.pop_back();
+                if (parts.empty()) parts.push_back(std::string());
+                sample = parts[0];
+                samplem = parts.size() > 1 ? parts[1] : parts[0] + "_match";
+            }
+            c.sampleOut = sample;
+        }
+        // Names for the native paired VCF (var2vcf_paired.pl derives them from -N "tumor|normal" itself).
+        c.sample = c.sampleOut;
+        if (c.somatic && haveN) {
+            auto npipe = opt["N"].find('|');
+            if (npipe != std::string::npos) { c.sample2 = opt["N"].substr(npipe + 1); c.sample = opt["N"].substr(0, npipe); }
+        }
+    }
+
     if (!positional.empty()) c.bed = positional[0];
     if (c.ref.empty()) { std::fprintf(stderr, "vardictcpp: a reference FASTA is required (-G ref.fa)\n\n"); usage(); return 1; }
     if (c.bam.empty()) { std::fprintf(stderr, "vardictcpp: an input BAM is required (-b in.bam)\n\n"); usage(); return 1; }
-    if (c.sample.empty()) { std::fprintf(stderr, "vardictcpp: a sample name is required (-N sample)\n\n"); usage(); return 1; }
     if (!c.region.empty() && !c.bed.empty())
         std::fprintf(stderr, "vardictcpp: warning: both a region (-R) and a BED were given; using -R and ignoring the BED\n");
 
@@ -312,7 +442,6 @@ static int run(int argc, char** argv) {
     } else if (!c.bed.empty()) {
         // VarDict only auto-zero-bases the 4-column *custom* format, which applies when -c is NOT set.
         // When -c/-S/-E/-g are given the BED is treated 1-based unless -z is passed explicitly.
-        (void)zeroBasedSet;
         regions = loadBed(c);
     } else {
         std::fprintf(stderr, "vardictcpp: no target given; pass a region (-R chr:start-end) or a BED file\n\n");

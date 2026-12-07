@@ -465,10 +465,10 @@ void appendSomaticRegion(std::string& out, const Config& cfg, const Region& regi
                          const std::vector<SomaticPosition>& normal,
                          const CombineFn& combine) {
     g_somaticFisher = cfg.fisher;
-    // Column 1 is the tumor name only: VarDictLauncher.getSampleNamesSomatic splits -N "T|N" and
-    // SomaticOutputVariant prints GlobalReadOnlyScope.sample (= split[0]); the normal name is used
+    // Column 1 is GlobalReadOnlyScope.sample as VarDictLauncher derives it: the tumor name for -R
+    // (getSampleNamesSomatic splits -N "T|N"), the whole -N string for a BED; the normal name is used
     // only by var2vcf_paired (cfg.sample2).
-    const std::string& sample = cfg.sample;
+    const std::string& sample = cfg.sampleOut;
 
     std::map<int, const SomaticPosition*> m1, m2;
     for (const SomaticPosition& sp : tumor) m1[sp.position] = &sp;
