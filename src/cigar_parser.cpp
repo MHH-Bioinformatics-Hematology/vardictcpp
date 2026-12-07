@@ -307,6 +307,12 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
     if (tid < 0) { return true; }
 
     out.chrLen = hdr->target_len[tid];
+    // Dense per-position index over the region and the read overhang: the counting loop then finds a
+    // position's entry with one array load. First call on this VariationData only (reload passes reuse it).
+    if (out.nonInsertionVariants.empty() && out.refCoverage.empty()) {
+        out.nonInsertionVariants.setWindow(region.start - 1500, region.end + 1500);
+        out.refCoverage.setWindow(region.start - 1500, region.end + 1500);
+    }
     // Fetch reads overlapping the region (htslib is 0-based, end-exclusive).
     hts_itr_t* it = sam_itr_queryi(idx, tid, region.start - 1, region.end);
     bam1_t* b = bam_init1();
@@ -573,6 +579,36 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                         if (cfg_.includeNInTotalDepth) out.refCoverage[rpos]++;   // -K (CigarParser.java:397)
                         rpos++; qpos++; rpe++; i++; continue;
                     }
+                    // Fast path for the overwhelmingly common base: it equals the reference and is not within
+                    // vext of the end of the segment, so neither the MNV-growth loop nor the
+                    // indel-bridging (closerGood) branch below can fire. The generic code below would build
+                    // the single-base allele, find it, and count one base; do exactly that directly.
+                    if (!trim && ref_.has(rpos) && ref_.at(rpos) == ch1 &&
+                        (!cfg_.performLocalRealignment || (len - i) > cfg_.vext)) {
+                        if (rpos >= rlo && rpos <= rhi) {
+                            const double qf = bqual[qpos];
+                            const int tp = rpe < rlen - rpe ? rpe + 1 : rlen - rpe;
+                            Variation& v = out.nonInsertionVariants[rpos].base(ch1);
+                            if (!v.pstd && v.pp != 0 && tp != v.pp) v.pstd = true;
+                            if (!v.qstd && v.pq != 0 && qf != v.pq) v.qstd = true;
+                            v.varsCount++;
+                            v.incDir(reverse);
+                            v.meanPosition += tp;
+                            v.meanQuality += qf;
+                            v.meanMappingQuality += mapq;
+                            v.numberOfMismatches += nm - nmoff;
+                            v.pp = tp; v.pq = qf;
+                            if (qf >= cfg_.goodq) v.highQualityReadsCount++; else v.lowQualityReadsCount++;
+                            out.refCoverage[rpos]++;
+                        }
+                        rpos++; qpos++; rpe++; i++;
+                        // -u/-UN: the generic path re-tests overlap after every counted base.
+                        if ((cfg_.uniqueModeAlignment || cfg_.uniqueModeSecondInPair) && skipOverlappingReads()) {
+                            k = (uint32_t)cigv.size();
+                            break;
+                        }
+                        continue;
+                    }
                     double q = bqual[qpos];
                     int qbases = 1;     // bases counted for reference coverage / position averaging
                     int qibases = 0;    // inserted bases counted only for quality averaging
@@ -661,13 +697,15 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                     }
 
                     int pos = rpos - qbases + 1;                  // leftmost covered position
-                    if (!trim && pos >= rlo && pos <= rhi && s.find('N') == std::string::npos) {
+                    if (!trim && pos >= rlo && pos <= rhi && (s.size() == 1 || s.find('N') == std::string::npos)) {   // size 1: ch1 != 'N'
                         double qavg = q / (qbases + qibases);
                         int tp = rpe < rlen - rpe ? rpe + 1 : rlen - rpe;
                         bool isIns = (!s.empty() && s[0] == '+');
                         if (isIns) out.positionToInsertionCount[pos][s]++;
                         else if (isMnpDesc(s)) out.mnp[pos][s]++;
-                        Variation& v = isIns ? out.insertionVariants[pos][s] : out.nonInsertionVariants[pos][s];
+                        Variation& v = isIns ? out.insertionVariants[pos][s]
+                                             : (s.size() == 1 ? out.nonInsertionVariants[pos].base(s[0])
+                                                              : out.nonInsertionVariants[pos][s]);
                         if (!v.pstd && v.pp != 0 && tp != v.pp) v.pstd = true;
                         if (!v.qstd && v.pq != 0 && qavg != v.pq) v.qstd = true;
                         v.varsCount++;
@@ -840,7 +878,7 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                     // Finding 4: insertion at the read edge (2nd CIGAR op, first op a soft/hard clip) --
                     // add one anchor reference observation + coverage so the insertion AF can't exceed 1.
                     if (k == 1 && !cigv.empty() && (cigv[0].second == 'S' || cigv[0].second == 'H') && ref_.has(p)) {
-                        Variation& tt = out.nonInsertionVariants[p][std::string(1, ref_.at(p))];
+                        Variation& tt = out.nonInsertionVariants[p].base(ref_.at(p));
                         tt.incDir(reverse);
                         tt.varsCount++;
                         tt.pstd = v.pstd; tt.qstd = v.qstd;
@@ -1034,7 +1072,7 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                     int el = len;    // remaining soft-clip length
                     while (el - 1 >= 0 && st - 1 > 0 && ref_.has(st - 1) &&
                            bseq[el - 1] == ref_.at(st - 1) && bqual[el - 1] > 10) {
-                        Variation& v = out.nonInsertionVariants[st - 1][std::string(1, ref_.at(st - 1))];
+                        Variation& v = out.nonInsertionVariants[st - 1].base(ref_.at(st - 1));
                         addCnt(v, reverse, el, bqual[el - 1], mapq, nm, cfg_.goodq);
                         if (st - 1 >= rlo && st - 1 <= rhi) out.refCoverage[st - 1]++;
                         st--; el--;
@@ -1071,7 +1109,7 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                     int rpeLocal = rpe;
                     while (qp < c.l_qseq && ref_.has(st) &&
                            bseq[qp] == ref_.at(st) && bqual[qp] > 10) {
-                        Variation& v = out.nonInsertionVariants[st][std::string(1, ref_.at(st))];
+                        Variation& v = out.nonInsertionVariants[st].base(ref_.at(st));
                         addCnt(v, reverse, rlen - rpeLocal, bqual[qp], mapq, nm, cfg_.goodq);
                         if (st >= rlo && st <= rhi) out.refCoverage[st]++;
                         qp++; st++; el--; rpeLocal++;

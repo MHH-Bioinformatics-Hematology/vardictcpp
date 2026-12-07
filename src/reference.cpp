@@ -107,12 +107,12 @@ void Reference::ensure(int start, int end, int pad) {
 }
 
 void Reference::buildSeed() const {
-    seed17_.clear(); seed12_.clear();
+    seed17_.reset(16); seed12_.reset(16);
     seedBuilt_ = true;
     if (!extra_.empty()) { buildSeedDisjoint(); return; }
     const int n = (int)seq_.size();
     if (n <= 0) return;
-    seed17_.reserve((size_t)n);
+    seed17_.reset((size_t)n); seed12_.reset((size_t)n);
     const char* s = seq_.data();
 
     // Classify all bases to their 3-bit codes once (SIMD), then slide a rolling k-mer encode across the
@@ -129,7 +129,7 @@ void Reference::buildSeed() const {
     const bool fullGenuine = genuine_.size() == 1
                              && genuine_[0].first <= loadedStart_ && genuine_[0].second >= loadedEnd();
 
-    auto build = [&](int k, std::unordered_map<uint64_t, int>& m) {
+    auto build = [&](int k, SeedMap& m) {
         if (n < k) return;
         const uint64_t lowMask = (1ULL << (3 * (k - 1))) - 1; // keeps all but the top base before shift
         uint64_t enc = 0;
@@ -137,8 +137,7 @@ void Reference::buildSeed() const {
         auto tryEmplace = [&](int i) {
             int pos = i + loadedStart_;
             if (!fullGenuine && !inGenuine(pos, pos + k - 1)) return;
-            auto r = m.emplace(enc, pos);
-            if (!r.second) r.first->second = 0;
+            m.put(enc, pos);
         };
         tryEmplace(0);
         for (int i = 1; i + k <= n; ++i) {
@@ -173,7 +172,7 @@ void Reference::buildSeedDisjoint() const {
     auto code = [](char ch) -> unsigned {
         return ch=='A'?0u : ch=='C'?1u : ch=='G'?2u : ch=='T'?3u : 4u;  // matches encodeKmer()
     };
-    auto build = [&](int k, std::unordered_map<uint64_t, int>& m) {
+    auto build = [&](int k, SeedMap& m) {
         const uint64_t lowMask = (1ULL << (3 * (k - 1))) - 1;
         for (const auto& w : merged) {
             int lo = w.first, hi = w.second;
@@ -182,8 +181,7 @@ void Reference::buildSeedDisjoint() const {
             for (int j = 0; j < k; ++j) enc = (enc << 3) | code(at(lo + j));   // == encodeKmer(bases, k)
             auto tryEmplace = [&](int i) {
                 if (!inGenuine(i, i + k - 1)) return;   // only k-mers fully inside a single genuine window
-                auto r = m.emplace(enc, i);
-                if (!r.second) r.first->second = 0;
+                m.put(enc, i);
             };
             tryEmplace(lo);
             for (int i = lo + 1; i + k - 1 <= hi; ++i) {
