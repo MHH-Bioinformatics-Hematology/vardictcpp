@@ -969,7 +969,7 @@ void realignlgdel(VariationData& vd, Reference& ref, const Config& cfg, const Re
             if (islowcomplexseq(seq)) continue;
             Match match = findMatch(seq, ref, p, -1, Reference::SEED_1, 1);
             bp = match.bp; EXTRA = match.extra;
-            if (!(bp != 0 && p - bp > 15 && p - bp < Config::SVMAXLEN)) continue;
+                if (!(bp != 0 && p - bp > 15 && p - bp < Config::SVMAXLEN)) continue;
             bp++;
             // markSV (VariationRealigner 1032-1046): mark the reciprocal discordant DEL clusters used
             // (so findDELdisc doesn't re-emit them as a second variation) and fold their pairs/clusters/
@@ -2189,13 +2189,41 @@ void findINV(VariationData& vd, Reference& ref, const Config& cfg, const Region&
     findINVsub(vd.svrinv3, -1, 3, vd, ref, cfg, region, maxReadLength, reload, bams);
 }
 
+
+// StructuralVariantsProcessor.checkPairs (1748-1790): the best-supported unused discordant DEL cluster
+// whose breakpoint midpoints overlap [start,end]; every overlapping cluster is marked used.
+struct PairsData { int pairs = 0; double pmean = 0, qmean = 0, Qmean = 0, nm = 0; };
+static PairsData checkPairs(int start, int end, std::initializer_list<std::vector<Sclip>*> lists, int rlen) {
+    PairsData pd;
+    for (auto* lst : lists) {
+        for (auto& svr : *lst) {
+            if (svr.used) continue;
+            int s = (svr.start + svr.end) / 2, e = (svr.mstart + svr.mend) / 2;
+            if (s > e) std::swap(s, e);
+            if (!isOverlapSV(start, end, s, e, rlen)) continue;
+            if (svr.varsCount > pd.pairs)
+                pd = { svr.varsCount, svr.meanPosition, svr.meanQuality, svr.meanMappingQuality, svr.numberOfMismatches };
+            svr.used = true;
+        }
+    }
+    return pd;
+}
+
+// findsv candidate deletion: Variation carrying the discordant-pair support folded into the split clip.
+static Variation pairsVariation(const PairsData& pd) {
+    Variation t;
+    t.varsCount = pd.pairs; t.highQualityReadsCount = pd.pairs;
+    t.varsCountOnForward = pd.pairs / 2; t.varsCountOnReverse = pd.pairs - pd.pairs / 2;
+    t.meanPosition = pd.pmean; t.meanQuality = pd.qmean; t.meanMappingQuality = pd.Qmean; t.numberOfMismatches = pd.nm;
+    return t;
+}
+
 // StructuralVariantsProcessor.findsv: split-read SVs on 3'/5' soft clips. The forward findMatch branch
 // (candidate DEL/DUP) needs discordant-pair support via checkPairs, which is unported (no discordant SV
 // pairs are collected on WES targets, so checkPairs would return 0 and Java just `continue`s); the DUP
 // sub-branch is empty in Java. Only the candidate-inversion path (findMatch fails, findMatchRev matches
 // the reverse strand) emits variations here, producing the split-read <INV> calls (SVinfo cnt-0-0).
 void findsv(VariationData& vd, Reference& ref, const Config& cfg, const Region& region, int maxReadLength) {
-    (void)maxReadLength;
     auto& NIV = vd.nonInsertionVariants;
 
     // fillAndSortTmpSV: unused soft clips within the current segment, sorted by count descending.
@@ -2229,7 +2257,24 @@ void findsv(VariationData& vd, Reference& ref, const Config& cfg, const Region& 
         Match match = findMatch(seq, ref, p5, -1, Reference::SEED_1, 3);
         int bp = match.bp;
         std::string EXTRA = match.extra;
-        if (bp != 0) continue;   // candidate DEL/DUP (checkPairs unported -> no output; DUP is empty)
+        if (bp != 0) {
+            if (bp < p5) {   // candidate deletion (Java findsv 5', l.719-765); the else (DUP) branch is empty in Java
+                PairsData pd = checkPairs(bp, p5, {&vd.svfdel, &vd.svrdel}, maxReadLength);
+                if (pd.pairs == 0) continue;
+                p5--; bp++;
+                int dellen = p5 - bp + 1;
+                Variation& vref = getVariation(NIV, bp, "-" + std::to_string(dellen));
+                vref.varsCount = 0;
+                SVInfo& sv = vd.svInfoAt[bp];
+                sv.type = "DEL"; sv.pairs += pd.pairs; sv.splits += cnt5; sv.clusters += 1;
+                if (!vd.refCoverage.count(bp)) vd.refCoverage[bp] = pd.pairs + sc5v.varsCount;
+                if (vd.refCoverage.count(p5 + 1) && vd.refCoverage[bp] < vd.refCoverage[p5 + 1]) vd.refCoverage[bp] = vd.refCoverage[p5 + 1];
+                adjCnt(vref, sc5v);
+                Variation tmp = pairsVariation(pd);
+                adjCnt(vref, tmp);
+            }
+            continue;
+        }
         // candidate inversion
         Match matchRev = findMatchRev(seq, ref, p5, -1);
         bp = matchRev.bp; EXTRA = matchRev.extra;
@@ -2270,7 +2315,27 @@ void findsv(VariationData& vd, Reference& ref, const Config& cfg, const Region& 
         Match match = findMatch(seq, ref, p3, 1, Reference::SEED_1, 3);
         int bp = match.bp;
         std::string EXTRA = match.extra;
-        if (bp != 0) continue;   // candidate DEL/DUP (checkPairs unported -> no output; DUP is empty)
+        if (bp != 0) {
+            if (bp > p3) {   // candidate deletion (Java findsv 3', l.845-905)
+                PairsData pd = checkPairs(p3, bp, {&vd.svfdel, &vd.svrdel}, maxReadLength);
+                if (pd.pairs == 0) continue;
+                int dellen = bp - p3;
+                bp--;
+                while (refseq.has(bp) && refseq.has(p3 - 1) && refseq.at(bp) == refseq.at(p3 - 1)) {
+                    bp--; if (bp != 0) p3--;
+                }
+                Variation& vref = getVariation(NIV, p3, "-" + std::to_string(dellen));
+                vref.varsCount = 0;
+                SVInfo& sv = vd.svInfoAt[p3];
+                sv.type = "DEL"; sv.pairs += pd.pairs; sv.splits += cnt3; sv.clusters += 1;
+                if (!vd.refCoverage.count(p3)) vd.refCoverage[p3] = pd.pairs + sc3v.varsCount;
+                if (vd.refCoverage.count(bp) && vd.refCoverage[bp] < vd.refCoverage[p3]) vd.refCoverage[bp] = vd.refCoverage[p3];
+                adjCnt(vref, sc3v);
+                Variation tmp = pairsVariation(pd);
+                adjCnt(vref, tmp);
+            }
+            continue;
+        }
         // candidate inversion
         Match matchRev = findMatchRev(seq, ref, p3, 1);
         bp = matchRev.bp; EXTRA = matchRev.extra;
