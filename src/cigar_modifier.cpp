@@ -92,7 +92,13 @@ static void combineDigSDigM(int& position, Cig& cig, const std::string& seq, con
                 rrn++;
                 if (rmch >= 3) break;
             }
-            if (r2 > 0 && r2 < mch) { soft += r2; mch -= r2; position += r2; }
+            if (r2 > 0 && r2 < mch) {
+                // CigarModifier.java:337-355: the CIGAR is rewritten by DIG_S_DIG_M.replaceFirst, which
+                // no longer matches once the clip was fully absorbed (soft == 0, CIGAR is "<mch>M").
+                // Java then still does position += rn, so the read is shifted with an unchanged CIGAR.
+                if (soft > 0) { soft += r2; mch -= r2; }
+                position += r2;
+            }
         }
     }
     if (soft > 0) { cig[0].first = soft; cig[1].first = mch; }

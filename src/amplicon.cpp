@@ -70,7 +70,7 @@ std::map<int, AmpVars> buildAmpVars(const Config& cfg, const Region& region,
         av.variants = std::move(sp.variants);
         av.hasRef = true;
         av.hasRefVariant = sp.hasRef;
-        if (sp.hasRef) av.refVariant = std::move(sp.referenceVariant);
+        if (sp.hasRef) av.refVariant = cfg.doPileup ? sp.referenceVariant : std::move(sp.referenceVariant);  // -p copies it again below
         auto covIt = vd.refCoverage.find(sp.position);
         av.refTotalCov = (covIt != vd.refCoverage.end()) ? covIt->second : 0;
         if (cfg.doPileup) { av.hasRef = sp.hasRef; av.refVariant = sp.referenceVariant; av.refTotalCov = sp.referenceVariant.totalPosCoverage; }
@@ -222,7 +222,7 @@ static void appendAmpliconRefRowFisher(std::string& out, const Config& cfg, cons
         0, 0, 0, 0, 0, 0, "", "0", "0;0", "0", 0, "0", 0,
         pvalue.c_str(), oddratio.c_str(),
         "0", "0", "0", "0", 0, "0", 0, "0", 0, 0,
-        "0", "0", seg.c_str(), "", 0, 0, noCoverage, 0);
+        "", "", seg.c_str(), "", 0, 0, noCoverage, 0);   // OutputVariant leftSequence/rightSequence default ""
     out += buf;
 }
 
@@ -304,7 +304,7 @@ static void appendAmpliconRefRow(std::string& out, const Config& cfg, const Regi
         0, 0, 0, 0, 0, 0,
         "", "0", "0;0", "0", 0, "0", 0,
         "0", "0", "0", "0", 0, "0", 0, "0", 0, 0,
-        "0", "0", seg.c_str(), "", 0, 0, noCoverage, 0);
+        "", "", seg.c_str(), "", 0, 0, noCoverage, 0);   // OutputVariant leftSequence/rightSequence default ""
     out += buf;
 }
 

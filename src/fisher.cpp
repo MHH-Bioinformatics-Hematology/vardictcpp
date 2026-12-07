@@ -151,7 +151,9 @@ struct Hypergeometric {
         double q = (double) (populationSize - sampleSize) / (double) populationSize;
         double p1 = logBinomialProbability(xx, numberOfSuccesses, p, q);
         double p2 = logBinomialProbability(sampleSize - xx, populationSize - numberOfSuccesses, p, q);
-        return p1 + p2;
+        // commons-math3 3.6.1 HypergeometricDistribution.logProbability: ret = p1 + p2 - p3 (normalized).
+        double p3 = logBinomialProbability(sampleSize, populationSize, p, q);
+        return p1 + p2 - p3;
     }
     double probability(int xx) const {
         double lp = logProbability(xx);
@@ -473,6 +475,22 @@ static double mnhyper(Ctx& c, double ncp) {
 namespace {
     // support is the contiguous range [lo..hi]; index i corresponds to value lo+i.
     // dnhyper(ncp): the non-central hypergeometric density on the support, normalized.
+    // OpenJDK DoubleStream.sum(): Collectors.sumWithCompensation + computeFinalSum (JDK 17+: sum - comp).
+    // Java's FisherExact.dnhyper/mnhyper (FisherExact.java:112,129) use it, so a plain loop differs in the last ulp.
+    struct JavaStreamSum {
+        double sum = 0.0, comp = 0.0, simple = 0.0;
+        void add(double v) {
+            double tmp = v - comp;
+            double velvel = sum + tmp;
+            comp = (velvel - sum) - tmp;
+            sum = velvel;
+            simple += v;
+        }
+        double result() const {
+            double tmp = sum - comp;
+            return (std::isnan(tmp) && std::isinf(simple)) ? simple : tmp;
+        }
+    };
     std::vector<double> dnhyper(const std::vector<double>& logdc, int lo, int hi, double ncp) {
         int sz = hi - lo + 1;
         std::vector<double> result(sz);
@@ -480,8 +498,9 @@ namespace {
         for (int i = 0; i < sz; ++i) result[i] = logdc[i] + logncp * (lo + i);
         double maxResult = result[0];
         for (int i = 1; i < sz; ++i) if (result[i] > maxResult) maxResult = result[i];
-        double sum = 0.0;
-        for (int i = 0; i < sz; ++i) { result[i] = std::exp(result[i] - maxResult); sum += result[i]; }
+        JavaStreamSum acc;
+        for (int i = 0; i < sz; ++i) { result[i] = std::exp(result[i] - maxResult); acc.add(result[i]); }
+        double sum = acc.result();
         for (int i = 0; i < sz; ++i) result[i] /= sum;
         return result;
     }
@@ -489,9 +508,9 @@ namespace {
         if (ncp == 0) return (double) lo;
         if (std::isinf(ncp)) return (double) hi;
         std::vector<double> d = dnhyper(logdc, lo, hi, ncp);
-        double b = 0.0;
-        for (int i = 0; i < (int)d.size(); ++i) b += (double)(lo + i) * d[i];
-        return b;
+        JavaStreamSum acc;
+        for (int i = 0; i < (int)d.size(); ++i) acc.add((double)(lo + i) * d[i]);
+        return acc.result();
     }
 }
 
