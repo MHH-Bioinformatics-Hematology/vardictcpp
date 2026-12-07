@@ -474,7 +474,8 @@ void adjustMNP(VariationData& vd, Reference& ref, const Config&, const Region&) 
             auto lit = vp.find(left);
             if (lit != vp.end()) {
                 Variation& tref = lit->second;
-                if (tref.varsCount > 0 && tref.varsCount < vref.varsCount &&
+                if (tref.varsCount <= 0) continue;   // VariationRealigner.java:318-320: skips the right-side check too
+                if (tref.varsCount < vref.varsCount &&
                     tref.meanPosition / tref.varsCount <= i + 1) { adjCnt(vref, tref); vp.erase(left); }
             }
             auto rposIt = vd.nonInsertionVariants.find(position + i + 1);
