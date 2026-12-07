@@ -326,7 +326,9 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
         const bam1_core_t& c = b->core;
         if (c.flag & BAM_FUNMAP) continue;
         if (cfg_.samFilterFlag != 0 && (c.flag & cfg_.samFilterFlag)) continue;
-        if ((double)c.qual < cfg_.mapqMin) continue;
+        // -Q: RecordPreprocessor skips reads with MAPQ below conf.mappingQuality (-O is only the mean-MAPQ
+        // gate of isGoodVar, ToVars side).
+        if (cfg_.hasMappingQuality && c.qual < cfg_.mappingQuality) continue;
         if (c.n_cigar == 0 || c.l_qseq == 0) continue;
         // Ignore supplementary alignments (they would skew coverage), as VarDict does.
         if (c.flag & BAM_FSUPPLEMENTARY) continue;
