@@ -30,12 +30,12 @@ static std::string getRounded(int decimals, double v) {
     return s;
 }
 
-void printHeader(std::FILE* out) {
+void printHeader(std::FILE* out, bool crispr) {
     std::fprintf(out,
         "Sample\tGene\tChr\tStart\tEnd\tRef\tAlt\tDepth\tAltDepth\tRefFwdReads\tRefRevReads\t"
         "AltFwdReads\tAltRevReads\tGenotype\tAF\tBias\tPMean\tPStd\tQMean\tQStd\tMQ\tSig_Noise\t"
         "HiAF\tExtraAF\tshift3\tMSI\tMSI_NT\tNM\tHiCnt\tHiCov\t5pFlankSeq\t3pFlankSeq\tSeg\t"
-        "VarType\tDuprate\tSV_info\n");
+        "VarType\tDuprate\tSV_info%s\n", crispr ? "\tCRISPR" : "");
 }
 
 // VarDict prints numeric fields as "0" when exactly zero, else with a fixed DecimalFormat pattern.
@@ -50,7 +50,7 @@ static std::string fmt(double v, const char* pat) {
 // strand-bias Fisher p-value + odds-ratio after QStd, and switches numeric formatting to
 // getRoundedValueToPrint (drops trailing .0 / trailing zeros).
 static void appendVariantFisher(std::string& out, const Config& cfg, const Region& region, const Variant& v) {
-    FisherExact fisher(v.refFwd, v.refRev, v.varFwd, v.varRev);
+    FisherExact fisher(v.refFwd, v.refRev, v.varFwd, v.varRev, cfg.vcf);  // --vcf = teststrandbias.R
     std::string pvalue   = getRounded(5, fisher.getPValue());
     std::string oddratio = fisher.getOddRatio();
 
@@ -111,13 +111,14 @@ static void appendVariantFisher(std::string& out, const Config& cfg, const Regio
         nm.c_str(),
         v.hicnt,
         v.hicov,
-        v.leftseq.empty() ? "0" : v.leftseq.c_str(),
-        v.rightseq.empty() ? "0" : v.rightseq.c_str(),
+        (v.leftseq.empty() && !v.nullRecord) ? "0" : v.leftseq.c_str(),
+        (v.rightseq.empty() && !v.nullRecord) ? "0" : v.rightseq.c_str(),
         region.chr.c_str(), region.start, region.end,
         v.vartype.c_str(),
         dup.c_str(),
         v.svInfo.empty() ? "0" : v.svInfo.c_str());  // SV_info
     out += buf.data();
+    if (cfg.crisprCuttingSite != 0) { out.pop_back(); out += "\t" + std::to_string(v.crispr) + "\n"; }  // SimpleOutputVariant.java:113
 }
 
 void appendVariant(std::string& out, const Config& cfg, const Region& region, const Variant& v) {
@@ -182,13 +183,14 @@ void appendVariant(std::string& out, const Config& cfg, const Region& region, co
         nm.c_str(),
         v.hicnt,
         v.hicov,
-        v.leftseq.empty() ? "0" : v.leftseq.c_str(),
-        v.rightseq.empty() ? "0" : v.rightseq.c_str(),
+        (v.leftseq.empty() && !v.nullRecord) ? "0" : v.leftseq.c_str(),
+        (v.rightseq.empty() && !v.nullRecord) ? "0" : v.rightseq.c_str(),
         region.chr.c_str(), region.start, region.end,
         v.vartype.c_str(),
         dup.c_str(),
         v.svInfo.empty() ? "0" : v.svInfo.c_str());  // SV_info: empty -> "0"
     out += buf.data();
+    if (cfg.crisprCuttingSite != 0) { out.pop_back(); out += "\t" + std::to_string(v.crispr) + "\n"; }  // SimpleOutputVariant.java:113
 }
 
 } // namespace vardict

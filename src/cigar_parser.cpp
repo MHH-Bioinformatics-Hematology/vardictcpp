@@ -444,6 +444,14 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
             if (solen > out.maxReadLength) out.maxReadLength = solen;
         }
         const int readStart = rpos;  // CigarModifier-adjusted read alignment start (Java's `position`)
+        // CRISPR mode: skip reads that do not overlap the cutting site by >= -j bp on both sides
+        // (CigarParser.skipSitesOutRegionOfInterest, java:322-323, 646-659).
+        if (cfg_.crisprCuttingSite != 0 && cfg_.crisprFilteringBp != 0) {
+            int rlen3 = 0;
+            for (auto& e : cigv) if (e.second=='M'||e.second=='D'||e.second=='='||e.second=='X') rlen3 += e.first;
+            if (!(cfg_.crisprCuttingSite - readStart > cfg_.crisprFilteringBp &&
+                  readStart + rlen3 - cfg_.crisprCuttingSite > cfg_.crisprFilteringBp)) continue;
+        }
 
         // Structural-variant discordant-pair collection (CigarParser dispatch at 323-329): skip
         // paired reads whose mate is unmapped (potential insertion, not ported); otherwise, for
@@ -545,7 +553,9 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                 int i = carryOffset;
                 while (i < len) {
                     char ch1 = bseq[qpos];
-                    if (ch1 == 'N') { rpos++; qpos++; rpe++; i++; continue; }
+                    if (ch1 == 'N') {   // CigarParser.java:395-404 (-K counts N bases in the total depth)
+                        if (cfg_.includeNInTotalDepth) out.refCoverage[rpos]++;
+                        rpos++; qpos++; rpe++; i++; continue; }
                     double q = bqual[qpos];
                     int qbases = 1;     // bases counted for reference coverage / position averaging
                     int qibases = 0;    // inserted bases counted only for quality averaging
@@ -955,7 +965,15 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
             case 'N':
                 // Intron: record the splice junction (CigarParser.processNotMatched). isGoodVar rejects
                 // a Deletion whose coordinates equal a splice junction (it is an intron, not a deletion).
-                out.splice.insert(std::to_string(rpos - 1) + "-" + std::to_string(rpos + len - 1));
+                {
+                    std::string key = std::to_string(rpos - 1) + "-" + std::to_string(rpos + len - 1);
+                    if (cfg_.outputSplicing && !reloadMode) {  // CigarParser.java:1304-1309 spliceCount++
+                        auto it = out.spliceCount.find(key);
+                        if (it == out.spliceCount.end()) { out.spliceOrder.push_back(key); out.spliceCount.emplace(key, 1); }
+                        else ++it->second;
+                    }
+                    out.splice.insert(std::move(key));
+                }
                 rpos += len;
                 break;
             case 'S': {

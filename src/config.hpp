@@ -57,8 +57,12 @@ struct Config {
     bool uniqueModeAlignment = false;     // -u  (Configuration.uniqueModeAlignmentEnabled)
     bool uniqueModeSecondInPair = false;  // -UN (Configuration.uniqueModeSecondInPairEnabled)
     bool performLocalRealignment = true; // -k (CigarModifier + realignment)
+    bool outputSplicing = false; // -i
+    int crisprCuttingSite = 0;   // -J
+    int crisprFilteringBp = 0;   // -j
     bool chimeric = false;    // --chimeric
     static constexpr int LOWQUAL = 10;
+    bool includeNInTotalDepth = false; // -K
     bool doPileup = false;    // -p
     bool removeDuplicates = false; // -t
     int threads = 1;          // -th   (region-parallel; core is per-region single-threaded)
