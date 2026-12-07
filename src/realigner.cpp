@@ -954,6 +954,10 @@ void realignlgdel(VariationData& vd, Reference& ref, const Config& cfg, const Re
         return v;
     };
 
+    // Java declares svcov once before the 5' loop and only overwrites it when findbp fails (bp==0), so a
+    // later iteration that finds its breakpoint directly still sees the previous clip's discordant-pair
+    // coverage (VariationRealigner.realignlgdel l.984-987, used at l.1181). It is reset before the 3' loop.
+    int svcov = 0;
     // 5' soft-clipped reads
     for (auto& [p, sc5vp] : collectSorted(vd.softClips5End)) {
         Sclip& sc5v = *sc5vp;
@@ -964,7 +968,6 @@ void realignlgdel(VariationData& vd, Reference& ref, const Config& cfg, const Re
         if (seq.empty() || (int)seq.size() < 7) continue;
         int bp = findbp(seq, p - 5, ref, -1, vd.chrLen, cfg.indelsize);
         std::string EXTRA;
-        int svcov = 0;
         if (bp == 0) {   // findbp failed: try seed-based findMatch (SV-cluster / partialPipeline gated)
             if (islowcomplexseq(seq)) continue;
             Match match = findMatch(seq, ref, p, -1, Reference::SEED_1, 1);
@@ -976,7 +979,7 @@ void realignlgdel(VariationData& vd, Reference& ref, const Config& cfg, const Re
             // svcov into this deletion.
             SVMark svm = markSV(bp, p, {&vd.svfdel, &vd.svrdel}, maxReadLength);
             svcov = svm.cov;
-            if (svm.cov == 0 && cnt <= cfg.minReads) continue; // svcov==0 path (no discordant support)
+            if (svcov == 0 && cnt <= cfg.minReads) continue; // svcov==0 path (no discordant support)
             { SVInfo& sv = vd.svInfoAt[bp]; sv.type = "DEL"; sv.pairs += svm.pairs; sv.splits += cnt; sv.clusters += svm.clusters; }
             // partialPipeline reload (VariationRealigner 1048-1061): if the breakpoint lands before
             // the region, re-read coverage at [bp-maxReadLength, min(bp+maxReadLength, region.start-1)]
@@ -1015,6 +1018,10 @@ void realignlgdel(VariationData& vd, Reference& ref, const Config& cfg, const Re
             int nm = 0;
             while (ref.has(bp + n) && ref.has(bp + dellen + n) && ref.at(bp + n) == ref.at(bp + dellen + n)) { n++; if (n != 0) nm++; }
             if (nm >= 3 && !vd.softClips3End.count(sc3p)) sc3p = bp + n;
+        }
+        // VariationRealigner.realignlgdel l.1118-1124: likely a false positive.
+        if (NIV.count(bp) && vd.svInfoAt.count(bp) && !vd.softClips3End.count(sc3p)) {
+            if (svcov == 0 && cnt <= cfg.minReads) { vd.svInfoAt.erase(bp); continue; }
         }
         Variation& tv = getVariation(NIV, bp, gt);
         tv.qstd = true; tv.pstd = true;
@@ -1061,6 +1068,7 @@ void realignlgdel(VariationData& vd, Reference& ref, const Config& cfg, const Re
     }
 
     // 3' soft-clipped reads
+    svcov = 0;   // Java l.1203: reset before the 3' loop
     for (auto& [p, sc3vp] : collectSorted(vd.softClips3End)) {
         Sclip& sc3v = *sc3vp;
         int cnt = sc3v.varsCount;
@@ -1070,7 +1078,6 @@ void realignlgdel(VariationData& vd, Reference& ref, const Config& cfg, const Re
         if (seq.empty() || (int)seq.size() < 7) continue;
         int bp = findbp(seq, p + 5, ref, 1, vd.chrLen, cfg.indelsize);
         std::string EXTRA;
-        int svcov = 0;
         if (bp == 0) {
             if (islowcomplexseq(seq)) continue;
             Match match = findMatch(seq, ref, p, 1, Reference::SEED_1, 1);
@@ -1080,7 +1087,7 @@ void realignlgdel(VariationData& vd, Reference& ref, const Config& cfg, const Re
             // fold their pairs/clusters/svcov in, so findDELdisc doesn't emit a second variation.
             SVMark svm = markSV(p, bp, {&vd.svfdel, &vd.svrdel}, maxReadLength);
             svcov = svm.cov;
-            if (svm.cov == 0 && cnt <= cfg.minReads) continue;
+            if (svcov == 0 && cnt <= cfg.minReads) continue;
             { SVInfo& sv = vd.svInfoAt[p]; sv.type = "DEL"; sv.pairs += svm.pairs; sv.splits += cnt; sv.clusters += svm.clusters; }
             // partialPipeline reload (VariationRealigner 1260-1273): breakpoint past the region end ->
             // re-read coverage at [max(bp-maxReadLength, region.end+1), bp+maxReadLength].
@@ -1095,11 +1102,14 @@ void realignlgdel(VariationData& vd, Reference& ref, const Config& cfg, const Re
         if (!EXTRA.empty()) dellen -= (int)EXTRA.size();
         else { int en = 0; while (en < (int)seq.size() && !(ref.has(bp + en) && seq[en] == ref.at(bp + en))) { extra += seq[en]; en++; } }
         std::string gt = "-" + std::to_string(dellen);
+        int sc5p = bp;
         bp = p; // set to 5'
-        if (!extra.empty()) gt = "-" + std::to_string(dellen) + "&" + extra;
+        if (!extra.empty()) { gt = "-" + std::to_string(dellen) + "&" + extra; sc5p += (int)extra.size(); }
         else if (!EXTRA.empty()) gt = "-" + std::to_string(dellen) + "&" + EXTRA;
         else {
-            while (ref.has(bp - 1) && ref.has(bp + dellen - 1) && ref.at(bp - 1) == ref.at(bp + dellen - 1)) bp--;
+            while (ref.has(bp - 1) && ref.has(bp + dellen - 1) && ref.at(bp - 1) == ref.at(bp + dellen - 1)) {
+                bp--; if (bp != 0) sc5p--;
+            }
             // The 5' walk moved the breakpoint off p; carry the SV split marker with it
             // (VariationRealigner ~1303-1310).
             if (bp != p) {
@@ -1107,10 +1117,14 @@ void realignlgdel(VariationData& vd, Reference& ref, const Config& cfg, const Re
                 if (svit != vd.svInfoAt.end()) { vd.svInfoAt[bp] = svit->second; vd.svInfoAt.erase(svit); }
             }
         }
+        // VariationRealigner.realignlgdel l.1305-1310: likely a false positive.
+        if (NIV.count(bp) && vd.svInfoAt.count(bp) && !vd.softClips5End.count(sc5p)) {
+            if (svcov == 0 && cnt <= cfg.minReads) { vd.svInfoAt.erase(bp); continue; }
+        }
         Variation& tv = getVariation(NIV, bp, gt);
         tv.qstd = true; tv.pstd = true;
-        if (dellen < cfg.indelsize)
-            for (int tp = bp; tp < bp + dellen + (int)extra.size(); ++tp) vd.refCoverage[tp] += sc3v.varsCount;
+        if (dellen < cfg.indelsize)   // Java l.1317: bp + dellen + extra.length() + EXTRA.length()
+            for (int tp = bp; tp < bp + dellen + (int)extra.size() + (int)EXTRA.size(); ++tp) vd.refCoverage[tp] += sc3v.varsCount;
         if (!vd.refCoverage.count(bp)) vd.refCoverage[bp] = vd.refCoverage.count(p - 1) ? vd.refCoverage[p - 1] : sc3v.varsCount;
         sc3v.meanPosition += (double)dellen * sc3v.varsCount;
         adjCnt(tv, sc3v); sc3v.used = true;
