@@ -78,7 +78,16 @@ static double parseDoubleOr(const std::string& v, const std::string& what) {
     }
 }
 
-static std::vector<Region> loadBed(const Config& c) {
+// RegionBuilder.correctChromosome (RegionBuilder.java:211): resolve a requested contig name against the
+// FIRST BAM's header only. If the name is absent, strip a leading "chr", else prepend "chr". The result
+// is the name used for the reference fetch, the BAM query and the printed Chr column.
+static std::string correctChromosome(const BamReader& bam, const std::string& chr) {
+    if (bam.hasContig(chr)) return chr;
+    if (chr.rfind("chr", 0) == 0) return chr.substr(3);
+    return "chr" + chr;
+}
+
+static std::vector<Region> loadBed(const Config& c, const BamReader& bamHdr) {
     std::vector<Region> regs;
     std::ifstream in(c.bed);
     if (!in) throw std::runtime_error("cannot open BED file '" + c.bed + "'");
@@ -101,6 +110,7 @@ static std::vector<Region> loadBed(const Config& c) {
         }
         Region r;
         r.chr = f[c.colChr - 1];
+        r.chr = correctChromosome(bamHdr, r.chr);   // RegionBuilder.java:64
         if (r.chr.empty()) throw std::runtime_error(where + ": empty chromosome name in column " + std::to_string(c.colChr));
         int s = (int)parseIntOr(f[c.colStart - 1], where + " start (column " + std::to_string(c.colStart) + ")");
         int e = (int)parseIntOr(f[c.colEnd - 1], where + " end (column " + std::to_string(c.colEnd) + ")");
@@ -255,7 +265,8 @@ static int run(int argc, char** argv) {
         if (!bin) { std::fprintf(stderr, "cannot open BED %s\n", c.bed.c_str()); return 1; }
         std::vector<std::string> raws; std::string line;
         while (std::getline(bin, line)) if (!line.empty() && line[0] != '#') raws.push_back(line);
-        auto segments = buildAmpRegions(raws, c);
+        BamReader bam0(c.bam);
+        auto segments = buildAmpRegions(raws, c, [&](const std::string& x){ return correctChromosome(bam0, x); });
         if (c.printHeader) printAmpliconHeader(stdout);
         Reference ref(c.ref);
         BamReader bam(c.bam);
@@ -296,7 +307,7 @@ static int run(int argc, char** argv) {
             throw std::runtime_error("invalid region '" + c.region +
                 "' for -R; expected chr:start-end, e.g. chr7:1-159138663");
         Region r;
-        r.chr = c.region.substr(0, colon);
+        { BamReader bam0(c.bam); r.chr = correctChromosome(bam0, c.region.substr(0, colon)); }  // RegionBuilder.java:188
         std::string ss = c.region.substr(colon + 1, dash - colon - 1);
         std::string es = c.region.substr(dash + 1);
         ss.erase(std::remove(ss.begin(), ss.end(), ','), ss.end());
@@ -313,7 +324,7 @@ static int run(int argc, char** argv) {
         // VarDict only auto-zero-bases the 4-column *custom* format, which applies when -c is NOT set.
         // When -c/-S/-E/-g are given the BED is treated 1-based unless -z is passed explicitly.
         (void)zeroBasedSet;
-        regions = loadBed(c);
+        { BamReader bam0(c.bam); regions = loadBed(c, bam0); }
     } else {
         std::fprintf(stderr, "vardictcpp: no target given; pass a region (-R chr:start-end) or a BED file\n\n");
         usage();
