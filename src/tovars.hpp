@@ -47,6 +47,8 @@ struct Variant {
     // cross-sample matching) and whether it passes isGoodVar (with Java-rounded frequency).
     std::string descriptionString;
     bool good = false;
+    int rawStart = 0;          // startPosition before adjComplex (pileup ref-row decision)
+    bool nullRecord = false;   // -p: SimpleOutputVariant(null, ...) row (empty genotype/flanks)
 };
 
 // One position's full candidate variant set for somatic (paired) analysis. Unlike simple mode, no
@@ -63,6 +65,7 @@ struct SomaticPosition {
     // by the two-sample somatic comparison (LOH / StrongLOH varForPrint, strong-somatic fallback).
     Variant referenceVariant;
     bool hasRef = false;
+    bool noRefMarker = false;  // amplicon -p: no reference variant (becomes new Variant() when variants are empty)
     std::string sv;
 };
 

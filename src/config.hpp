@@ -57,6 +57,7 @@ struct Config {
     int crisprFilteringBp = 0;   // -j
     bool chimeric = false;    // --chimeric
     static constexpr int LOWQUAL = 10;
+    bool includeNInTotalDepth = false; // -K
     bool doPileup = false;    // -p
     bool removeDuplicates = false; // -t
     int threads = 1;          // -th   (region-parallel; core is per-region single-threaded)
