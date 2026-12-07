@@ -27,6 +27,7 @@
 #ifndef VARDICTCPP_VERSION
 #define VARDICTCPP_VERSION "4"
 #endif
+#include <chrono>
 #include "cigar_parser.hpp"
 #include "realigner.hpp"
 #include "tovars.hpp"
@@ -44,12 +45,14 @@ static void usage() {
       "Usage: vardictcpp -G ref.fa -b in.bam [-N sample] [-R chr:s-e | BED] [options]\n"
       "  -N optional: derived from the BAM name as VarDictJava does (-n regex supported).\n"
       "  Acted on: -G -b -N -n -R -c -S -E -g -x -d -z -k -f -r -B -q -Q -O -P -o -m -X -I -L -M -T -K -Y\n"
-      "            -w -W -A -F -p -t -h -i -J -j -D -DP -3 -u -UN -U/--nosv --deldupvar -V -a -chimeric\n"
+      "            -w -W -A -F -p -t -h -i -J -j -D -DP -3 -u -UN -U/--nosv --deldupvar -V -a -chimeric -C -Z\n"
       "            -fisher -mfreq -nmfreq --chunk -th/--threads\n"
-      "  Accepted but without effect: -v -y -VS -s -e -Z\n"
+      "  Accepted but without effect: -v -y -VS -s -e\n"
       "  (-T is applied in the matching loop only; a few insertion rows still differ from Java.)\n"
       "  Somatic (paired) mode: -b 'tumor|normal' -N 'tumor|normal' (55-column output)\n"
       "  Amplicon (multiplex) mode: -a EDGE:FRACTION with an 8-column amplicon BED (38-column output)\n"
+      "  --seed INT   vardictcpp extension: seed for -Z downsampling (java.util.Random); makes -Z reproducible at -th 1\n"
+      "               (without it the seed is the current time in ms, as in VarDictJava)\n"
       "  --chunk INT  split regions longer than INT bp into windows (bounds memory)\n"
       "  --vcf        write VCF directly (port of var2vcf_valid.pl / var2vcf_paired.pl)\n"
       "  --noend      VCF: no END info tag (var2vcf -E)\n"
@@ -153,7 +156,7 @@ static const std::map<std::string, OptDef> VARDICT_OPTS = {
     {"ref-extension",{"Y",1}},{"adaptor",{"adaptor",1}},{"J",{"J",1}},{"crispr",{"J",1}},{"j",{"j",1}},
     {"mfreq",{"mfreq",1}},{"nmfreq",{"nmfreq",1}},{"chunk",{"chunk",1}},
     // vardictcpp extensions (not VarDictJava options)
-    {"threads",{"threads",1}},
+    {"threads",{"threads",1}},{"seed",{"seed",1}},
     {"vcf",{"vcf",0}},{"noend",{"noend",0}},{"vcfpass",{"vcfpass",0}},{"vcfall",{"vcfall",0}},
 };
 
@@ -341,6 +344,13 @@ static int run(int argc, char** argv) {
     c.chimeric = has("chimeric");
     c.disableSV = has("U");                   // -U / --nosv
     c.deleteDuplicateVariants = has("deldupvar");
+    if (has("Z")) { c.downsample = true; c.downsampling = dval("Z", 0); }   // CmdParser.java:125
+    {   // RecordPreprocessor.RND = new Random(System.currentTimeMillis()); --seed replaces the time seed
+        long long sd = has("seed") ? (long long)parseIntOr(val("seed", "0"), "option --seed")
+                                   : (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+                                         std::chrono::system_clock::now().time_since_epoch()).count();
+        downsampleRng().seed(sd);
+    }
     c.chromosomeNameIsNumber = has("C");      // RecordPreprocessor.getChrName
     c.debug = has("D");
     c.moveIndelsTo3 = has("3");

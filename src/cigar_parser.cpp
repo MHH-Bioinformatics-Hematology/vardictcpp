@@ -340,6 +340,8 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
         // (117-124): -Q drops low-MAPQ reads, secondary reads are dropped unless -F is the string "0".
         // Note: -O is NOT a read filter in Java (only Variant.isGoodVar uses it).
         if (cfg_.samFilterFlag != 0 && (c.flag & cfg_.samFilterFlag)) continue;
+        // -Z (RecordPreprocessor.java:110): first test of preprocessRecord, before -Q/secondary/dup logic.
+        if (cfg_.downsample && downsampleRng().nextDouble() <= cfg_.downsampling) continue;
         if (cfg_.hasMappingQuality && (int)c.qual < cfg_.mappingQuality) continue;   // -Q (RecordPreprocessor.java:117)
         if ((c.flag & BAM_FSECONDARY) && !cfg_.samFilterIsZeroStr) continue;
         if (c.flag & BAM_FUNMAP) continue;
