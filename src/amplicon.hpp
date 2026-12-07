@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <string>
 #include <vector>
 #include <map>
@@ -22,7 +23,8 @@ struct AmpVars {
 // chromosome and merged into a segment while their insert intervals overlap/touch; a gap (or new
 // chromosome) starts a new segment. AMP_BED_ROW_FORMAT = chr 0, start 1, end 2, gene 3, insertStart 6,
 // insertEnd 7. numberNucleotideToExtend is NOT applied (unlike the plain BED path).
-std::vector<std::vector<Region>> buildAmpRegions(const std::vector<std::string>& segRaws, const Config& cfg);
+std::vector<std::vector<Region>> buildAmpRegions(const std::vector<std::string>& segRaws, const Config& cfg,
+                                                      const std::function<std::string(const std::string&)>& fixChr = nullptr);
 
 // Build the per-position AmpVars map for one amplicon region from its region-processing result.
 std::map<int, AmpVars> buildAmpVars(const Config& cfg, const Region& region,
