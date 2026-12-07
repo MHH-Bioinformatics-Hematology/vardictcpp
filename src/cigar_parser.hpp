@@ -5,6 +5,7 @@
 #include <set>
 #include <stdexcept>
 #include <htslib/sam.h>
+#include <htslib/bgzf.h>
 #include "config.hpp"
 #include "region.hpp"
 #include "reference.hpp"
@@ -22,6 +23,10 @@ public:
     explicit BamReader(const std::string& bamPath) {
         fp_ = sam_open(bamPath.c_str(), "r");
         if (!fp_) throw std::runtime_error("cannot open BAM " + bamPath);
+        // Keep the last few MB of decompressed BGZF blocks: consecutive (sorted, often overlapping or
+        // adjacent) regions re-seek into the same blocks, which would otherwise be inflated again for
+        // every region. Output is unaffected; costs <= 8 MB per reader.
+        if (fp_->format.compression == bgzf && fp_->fp.bgzf) bgzf_set_cache_size(fp_->fp.bgzf, 8 << 20);
         idx_ = sam_index_load(fp_, bamPath.c_str());
         if (!idx_) throw std::runtime_error("cannot load BAM index for " + bamPath + " (run `samtools index`)");
         hdr_ = sam_hdr_read(fp_);
