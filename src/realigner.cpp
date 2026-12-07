@@ -533,18 +533,19 @@ void adjustMNP(VariationData& vd, Reference& ref, const Config&, const Region&) 
 // soft clips into the "+SEQ" insertion. Extracted so realignlgins30 can re-run it on the single allele
 // it just created (Java calls realignins({bi:{ins:cnt}}) inline), which the whole-map realignins pass
 // -- run earlier in the pipeline -- never sees.
-static void realignOneIns(VariationData& vd, Reference& ref, const Config& cfg, int maxReadLength,
+static std::string realignOneIns(VariationData& vd, Reference& ref, const Config& cfg, int maxReadLength,
                           int position, const std::string& vn, int insertionCount) {
+        std::string NEWINS; // Java realignins return value (VariationRealigner.java:666,913,963)
         auto& NIV = vd.nonInsertionVariants;
         auto isATGC = [](char c){ return c=='A'||c=='C'||c=='G'||c=='T'; };
         // Parse the insertion-description grammar (VariationRealigner.realignins): a complex insertion
         // "+SEQ", optionally with "&extra", "#compm", "<dupN>ins3" or a "^N"/"^ATGC" tail. The old port
         // only handled plain "+SEQ" and dropped any '&'/'#' insertion, so complex insertions never
         // consumed their soft clips (and later plain insertions wrongly did).
-        if (vn.empty() || vn[0] != '+') return;
+        if (vn.empty() || vn[0] != '+') return NEWINS;
         std::string insert;   // BEGIN_PLUS_ATGC: leading ATGC run after '+'
         for (size_t k = 1; k < vn.size() && isATGC(vn[k]); ++k) insert += vn[k];
-        if (insert.empty()) return;
+        if (insert.empty()) return NEWINS;
         int inslen = (int)insert.size();
         std::string ins3;     // DUP_NUM_ATGC: <dup(\d+)>([ATGC]+)$
         { size_t d = vn.find("<dup");
@@ -644,6 +645,30 @@ static void realignOneIns(VariationData& vd, Reference& ref, const Config& cfg, 
                 if (sc3pp > position && ref.has(position)) lref = getVariationMaybe(NIV, position, ref.at(position));
                 if ((int)insert.size() > tvmp) lref = nullptr;
                 adjCnt(vref, tv, lref); tv.used = true;
+                // VariationRealigner.java:897-914: a long insertion whose 3' clip lies inside its
+                // repeat unit has the clip consensus bases written over the insertion sequence.
+                if ((int)insert.size() + 1 == (int)vn.size() && (int)insert.size() > maxReadLength &&
+                    sc3pp >= position + 1 + (int)insert.size()) {
+                    int flag = 0;
+                    int offset = (sc3pp - position - 1) % (int)insert.size();
+                    std::string tvn = vn;
+                    for (int seqi = 0; seqi < (int)seq.size() && seqi + offset < (int)insert.size(); seqi++) {
+                        if (seq[seqi] != insert[seqi + offset]) {
+                            flag++;
+                            tvn[seqi + offset + 1] = seq[seqi];
+                        }
+                    }
+                    if (flag > 0) {
+                        auto& vm = vd.insertionVariants[position];
+                        auto node = vm.extract(vn);
+                        if (!node.empty()) {
+                            vm.erase(tvn);
+                            node.key() = tvn;
+                            vm.insert(std::move(node));
+                            NEWINS = tvn;
+                        }
+                    }
+                }
             }
         }
         if (!f3.scp.empty() && !f5.scp.empty()) {
@@ -656,6 +681,7 @@ static void realignOneIns(VariationData& vd, Reference& ref, const Config& cfg, 
                 adjRefFactor(&vref, -(first3 - first5 - 1) / (double)maxReadLength);
             }
         }
+        return NEWINS;
 }
 
 void realignins(VariationData& vd, Reference& ref, const Config& cfg, const Region& region, int maxReadLength) {
@@ -1490,8 +1516,9 @@ void realignlgins(VariationData& vd, Reference& ref, const Config& cfg, const Re
         // that span it, then bump the SV anchor's split count by the newly attracted reads.
         {
             int origCount = iref.varsCount;
-            realignOneIns(vd, ref, cfg, maxReadLength, bi, "+" + ins, origCount);
-            Variation& kref = vd.insertionVariants[bi]["+" + ins];
+            std::string newins = realignOneIns(vd, ref, cfg, maxReadLength, bi, "+" + ins, origCount);
+            if (newins.empty()) newins = "+" + ins; // VariationRealigner.java:1741-1745
+            Variation& kref = vd.insertionVariants[bi][newins];
             auto svit = vd.svInfoAt.find(bi);
             if (svit != vd.svInfoAt.end()) svit->second.splits += kref.varsCount - origCount;
             // VariationRealigner.realignlgins (1749-1755): a tandem-repeat insertion (rpflag) with no
@@ -1577,8 +1604,8 @@ void realignlgins(VariationData& vd, Reference& ref, const Config& cfg, const Re
         // bump the SV anchor's split count by the newly attracted reads (see the 5' branch).
         {
             int origCount = iref.varsCount;
-            realignOneIns(vd, ref, cfg, maxReadLength, bi, "+" + ins, origCount);
-            Variation& kref = vd.insertionVariants[bi]["+" + ins];
+            realignOneIns(vd, ref, cfg, maxReadLength, bi, "+" + ins, origCount); // result unused (Java:1918)
+            Variation& kref = iref; // Java:1920 reads iref, which follows a NEWINS rename
             auto svit = vd.svInfoAt.find(bi);
             if (svit != vd.svInfoAt.end()) svit->second.splits += kref.varsCount - origCount;
             // VariationRealigner.realignlgins (1921-1926): tandem-repeat reference drain (see 5' branch).
