@@ -602,6 +602,11 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                             out.refCoverage[rpos]++;
                         }
                         rpos++; qpos++; rpe++; i++;
+                        // -u/-UN: the generic path re-tests overlap after every counted base.
+                        if ((cfg_.uniqueModeAlignment || cfg_.uniqueModeSecondInPair) && skipOverlappingReads()) {
+                            k = (uint32_t)cigv.size();
+                            break;
+                        }
                         continue;
                     }
                     double q = bqual[qpos];
