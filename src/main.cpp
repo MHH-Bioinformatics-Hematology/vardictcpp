@@ -320,6 +320,7 @@ static int run(int argc, char** argv) {
         long fv = std::strtol(fs.c_str(), &endp, 0);
         if (fs.empty() || *endp != '\0') throw std::runtime_error("option -F expects an integer (decimal, 0x hex or 0 octal), got '" + fs + "'");
         c.samFilterFlag = (int)fv;
+        c.samFilterIsZeroStr = fs == "0";   // Java samfilter.equals("0") (RecordPreprocessor, CigarParser.java:319)
     }
     // CmdParser: -z/-k take an optional 0/1 (getIntValue default 1); zeroBased = (value == 1).
     if (has("z")) c.zeroBased = 1 == (optArgGiven["z"] ? ival("z", 1) : 1);

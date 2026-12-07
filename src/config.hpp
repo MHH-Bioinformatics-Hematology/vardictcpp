@@ -64,6 +64,7 @@ struct Config {
     static constexpr double DISCPAIRQUAL = 35; // Configuration.DISCPAIRQUAL
     int numberNucleotideToExtend = 0; // -x
     int samFilterFlag = 0x504; // -F
+    bool samFilterIsZeroStr = false;      // -F given as the literal string "0" (Java samfilter.equals("0"))
     bool performLocalRealignment = true; // -k (CigarModifier + realignment)
     bool outputSplicing = false; // -i
     int crisprCuttingSite = 0;   // -J

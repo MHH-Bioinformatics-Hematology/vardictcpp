@@ -324,14 +324,16 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
 
     while (sam_itr_next(fp, it, b) >= 0) {
         const bam1_core_t& c = b->core;
-        if (c.flag & BAM_FUNMAP) continue;
+        // SamView.read (-F filter, Java SamView.java:31) then RecordPreprocessor.preprocessRecord
+        // (117-124): -Q drops low-MAPQ reads, secondary reads are dropped unless -F is the string "0".
+        // Note: -O is NOT a read filter in Java (only Variant.isGoodVar uses it).
         if (cfg_.samFilterFlag != 0 && (c.flag & cfg_.samFilterFlag)) continue;
-        // -Q: RecordPreprocessor skips reads with MAPQ below conf.mappingQuality (-O is only the mean-MAPQ
-        // gate of isGoodVar, ToVars side).
-        if (cfg_.hasMappingQuality && c.qual < cfg_.mappingQuality) continue;
+        if (cfg_.hasMappingQuality && (int)c.qual < cfg_.mappingQuality) continue;   // -Q (RecordPreprocessor.java:117)
+        if ((c.flag & BAM_FSECONDARY) && !cfg_.samFilterIsZeroStr) continue;
+        if (c.flag & BAM_FUNMAP) continue;
         if (c.n_cigar == 0 || c.l_qseq == 0) continue;
-        // Ignore supplementary alignments (they would skew coverage), as VarDict does.
-        if (c.flag & BAM_FSUPPLEMENTARY) continue;
+        // CigarParser.java:319: supplementary alignments are ignored unless -F is the string "0".
+        if ((c.flag & BAM_FSUPPLEMENTARY) && !cfg_.samFilterIsZeroStr) continue;
         bool reverse = (c.flag & BAM_FREVERSE) != 0;
         int mapq = c.qual;
 
@@ -340,7 +342,10 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
         // ("Edit distance - indels is the # of mismatches"). Computed before modifyCigar.
         double nm = 0;
         bool haveNM = false;
-        if (uint8_t* aux = bam_aux_get(b, "NM")) {
+        // CigarParser.java:227-235: the STAR "nM" tag, when present, replaces NM.
+        uint8_t* nmAux = bam_aux_get(b, "nM");
+        if (!nmAux) nmAux = bam_aux_get(b, "NM");
+        if (uint8_t* aux = nmAux) {
             long insDelLen = 0;
             const uint32_t* nmcig = bam_get_cigar(b);
             for (uint32_t k = 0; k < c.n_cigar; ++k) {
@@ -473,6 +478,7 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
 
         int qpos = 0;           // 0-based query offset (includes soft-clip)
 
+
         // VarDict read-position convention: position within the aligned read (M+I only, excluding
         // soft-clip), folded to the distance from the nearest read end. Precompute the aligned length.
         int rlen = 0;           // readLengthIncludeMatchingAndInsertions
@@ -509,7 +515,7 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                 for (int osi = 0; osi < r.offset; osi++) {
                     r.quals.push_back(bqual[readPos + osi]);
                     int cp = refPos + osi;
-                    if (cp >= rlo && cp <= rhi) out.refCoverage[cp]++;
+                    out.refCoverage[cp]++;
                 }
             }
             return r;
@@ -676,13 +682,13 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                         int shift = (isIns && s.find('&') != std::string::npos) ? 1 : 0;
                         for (int qi = 1; qi <= qbases - shift; ++qi) {
                             int cp = rpos - qi + 1;
-                            if (cp >= rlo && cp <= rhi) out.refCoverage[cp]++;
+                            out.refCoverage[cp]++;
                         }
                         if (startWithDeletion) {
                             out.positionToDeletionCount[pos][s]++;
                             for (int qi = 1; qi < ddlen; qi++) {
                                 int cp = rpos + qi;
-                                if (cp >= rlo && cp <= rhi) out.refCoverage[cp]++;
+                                out.refCoverage[cp]++;
                             }
                         }
                     }
@@ -705,6 +711,12 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
             }
             case 'I': {
                 carryOffset = 0;  // CigarParser resets offset before processing an insertion
+                // skipIndelNextToIntron (CigarParser.java:915, 1676): insertions adjacent to an intron are
+                // ignored; only the including-soft-clip read cursor advances (Java 916-919).
+                if ((k + 1 < cigv.size() && cigv[k + 1].second == 'N') || (k > 0 && cigv[k - 1].second == 'N')) {
+                    qpos += len;
+                    break;
+                }
                 int p = rpos - 1; // insertion anchored to preceding reference base (VarDict convention)
                 std::string ins;
                 double qsum = 0;
@@ -762,7 +774,7 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                         for (int osi = 0; osi < offset; osi++) {
                             qsum += bqual[mbeg + osi]; qcount++;
                             int cp = rpos + osi;
-                            if (cp >= rlo && cp <= rhi) out.refCoverage[cp]++;
+                            out.refCoverage[cp]++;
                         }
                     }
                 }
@@ -770,10 +782,17 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                 if (offset > 0) desc += "&" + ssx;
                 // adjInsPos only for pure-ATGC insertion descriptors (BEGIN_ATGC_END); complex
                 // "#/^/&" descriptors keep the anchor at rpos-1.
-                if (desc.find_first_not_of("ACGT") == std::string::npos && !desc.empty())
-                    adjInsPos(p, desc, ref_);          // left-normalize insertion anchor in repeats
+                const int origAnchor = p;
+                int insShift = 0;                      // start - 1 - insertionPosition
+                if (p >= rlo && p <= rhi && desc.find('N') == std::string::npos &&
+                    desc.find_first_not_of("ACGT") == std::string::npos && !desc.empty()) {
+                    int ap = p; std::string adesc = desc;
+                    adjInsPos(ap, adesc, ref_);        // left-normalize insertion anchor in repeats
+                    // CigarParser.java:1017-1025: keep the shifted anchor only if the read index stays > 0
+                    if (qpos - 1 - (origAnchor - ap) > 0) { p = ap; desc = adesc; insShift = origAnchor - ap; }
+                }
                 std::string sig = "+" + desc;
-                if (p >= rlo && p <= rhi && desc.find('N') == std::string::npos) {
+                if (origAnchor >= rlo && origAnchor <= rhi && desc.find('N') == std::string::npos) {
                     int tp = foldPos(rpe);
                     // mean quality over the inserted segment plus any folded/appended bases (Java tmpq)
                     double tmpq = qsum / (qcount ? qcount : 1);
@@ -799,13 +818,15 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                     // read's own alignment start (Java processInsertion: `insertionPosition > position`),
                     // NOT the region start -- otherwise an insertion at the first position of a region
                     // wrongly keeps the anchor ref count (leaving a residual RefFwd/RefRev read).
-                    if (p > readStart && ref_.has(p) && bseq[qpos - 1] == ref_.at(p)) {
+                    // Java 1075-1084: the read index is shifted together with the (adjusted) anchor.
+                    const int insIdx = qpos - 1 - insShift;
+                    if (p > readStart && insIdx >= 0 && ref_.has(p) && bseq[insIdx] == ref_.at(p)) {
                         auto pit = out.nonInsertionVariants.find(p);
                         if (pit != out.nonInsertionVariants.end()) {
-                            auto vit = pit->second.find(std::string(1, bseq[qpos - 1]));
+                            auto vit = pit->second.find(std::string(1, bseq[insIdx]));
                             if (vit != pit->second.end()) {
                                 Variation& tv = vit->second;
-                                double bq = bqual[qpos - 1];
+                                double bq = bqual[insIdx];
                                 tv.varsCount--;
                                 tv.decDir(reverse);
                                 tv.meanPosition -= tp;
