@@ -1887,6 +1887,7 @@ void findDELdisc(VariationData& vd, Reference& ref, const Config& cfg, const Reg
     // forward clusters (svfdel): (svfdel) --> | ........ | <-- (svrdel)
     for (auto& del : vd.svfdel) {
         if (del.used) continue;
+        if (!vd.splice.empty() && std::abs(del.mlen) < 250000) continue;   // Java findDELdisc l.1002: stricter for RNA-Seq
         if (del.varsCount < cfg.minReads + 5) continue;
         if (del.mstart <= del.end + MINDIST) continue;
         if (del.varsCount == 0 || del.meanMappingQuality / del.varsCount <= Config::DISCPAIRQUAL) continue;
@@ -1913,6 +1914,7 @@ void findDELdisc(VariationData& vd, Reference& ref, const Config& cfg, const Reg
     // reverse clusters (svrdel)
     for (auto& del : vd.svrdel) {
         if (del.used) continue;
+        if (!vd.splice.empty() && std::abs(del.mlen) < 250000) continue;   // Java findDELdisc l.1069
         if (del.varsCount < cfg.minReads + 5) continue;
         if (del.start <= del.mend + MINDIST) continue;
         if (del.varsCount == 0 || del.meanMappingQuality / del.varsCount <= Config::DISCPAIRQUAL) continue;
