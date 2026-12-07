@@ -120,7 +120,15 @@ static void appendVariantFisher(std::string& out, const Config& cfg, const Regio
     out += buf.data();
 }
 
+static void appendVariantRow(std::string& out, const Config& cfg, const Region& region, const Variant& v);
+
+// SimpleOutputVariant.toString: with -D the DEBUG string is joined to the row as one more column.
 void appendVariant(std::string& out, const Config& cfg, const Region& region, const Variant& v) {
+    appendVariantRow(out, cfg, region, v);
+    if (cfg.debug && !out.empty() && out.back() == '\n') out.insert(out.size() - 1, "\t" + v.debug);
+}
+
+static void appendVariantRow(std::string& out, const Config& cfg, const Region& region, const Variant& v) {
     if (cfg.fisher) { appendVariantFisher(out, cfg, region, v); return; }
     // Column order matches SimpleOutputVariant.create_simple_variant_36columns().
     std::string af    = fmt(v.frequency, "%.4f");

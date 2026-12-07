@@ -37,13 +37,14 @@ struct Config {
     int vext = 2;             // -X  extension for MNV/complex-variant growth
     int mismatch = 8;         // -m  skip a read whose (NM - indel length) exceeds this (default 8)
     int indelsize = 50;       // -I  indel size / large-indel breakpoint search window
-    int minMatch = 0;         // -M
+    int minMatch = 0;         // -M  (conf.minmatch)
     int SVMINLEN = 1000;      // -L  minimum SV length to spell as <DUP>/<INV>/<DEL>
     int INSSIZE = 300;        // -w  expected insert size (SV discordant-pair threshold)
     int INSSTD = 100;         // -W  insert-size standard deviation
     int INSSTDAMT = 4;        // -A  number of insert-size SDs for the SV threshold
     bool disableSV = false;   // -U / --nosv
     bool deleteDuplicateVariants = false; // --deldupvar
+    bool debug = false;       // -D / --debug: append the DEBUG column
     bool hasMappingQuality = false;
     int mappingQuality = 0;   // -Q  skip reads with MAPQ below this (RecordPreprocessor)
     static constexpr int EXTENSION = 5000;

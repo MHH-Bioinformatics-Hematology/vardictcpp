@@ -220,6 +220,61 @@ static std::string classifyType(const std::string& ref, const std::string& alt) 
     return "Complex";
 }
 
+
+// -D (Configuration.debug): the DEBUG column. ToVarsBuilder.createVariant / createInsertion append one
+// Variant.debugVariantsContent entry per allele with at least one read (non-insertions in sorted key order,
+// then insertions prefixed with "I"); constructDebugLines joins them with " & " and every variant at the
+// position carries the same string. The per-allele numbers are the values Java stores on the Variant at
+// that moment (pre-position-filter, bias flag without the reference part).
+static std::string javaDF(const char* pat, double v) { char b[64]; std::snprintf(b, sizeof(b), pat, v); return b; }
+static std::string debugContent(const Config& cfg, const std::string& n, const Variation& v, int ttcov, int hicov) {
+    int fwd = v.varsCountOnForward, rev = v.varsCountOnReverse;
+    const int mb = cfg.minBiasReads == 0 ? 2 : cfg.minBiasReads;
+    double freq = roundN((double)v.varsCount / ttcov, 4);
+    double meanPos = roundN(v.meanPosition / v.varsCount, 1);
+    double vqual = roundN(v.meanQuality / v.varsCount, 1);
+    double mq = roundN(v.meanMappingQuality / (double)v.varsCount, 1);
+    double hifreq = hicov > 0 ? v.highQualityReadsCount / (double)hicov : 0;
+    double ratio = v.highQualityReadsCount / (v.lowQualityReadsCount != 0 ? (double)v.lowQualityReadsCount : 0.5);
+    return n + ":" + std::to_string(fwd + rev) + ":F-" + std::to_string(fwd) + ":R-" + std::to_string(rev)
+         + ":" + javaDF("%.4f", freq) + ":" + std::to_string(strandBias(fwd, rev, mb, cfg.bias))
+         + ":" + javaDF("%.1f", meanPos) + ":" + (v.pstd ? "1" : "0") + ":" + javaDF("%.1f", vqual)
+         + ":" + (v.qstd ? "1" : "0") + ":" + javaDF("%.4f", hifreq) + ":" + javaDF("%.1f", mq)
+         + ":" + javaDF("%.3f", ratio);
+}
+
+static std::string buildDebugString(const Config& cfg, const VariationData& vd, int position,
+                                    int totalCov, int hicov) {
+    std::string out;
+    auto add = [&](const std::string& s) { if (!out.empty()) out += " & "; out += s; };
+    const VarMap& alleleMap = vd.nonInsertionVariants.at(position);
+    for (const auto& [al, v] : alleleMap) {                       // std::map == Collections.sort(keys)
+        if (v.varsCount == 0) continue;
+        int ttcov = totalCov;
+        if (v.varsCount > totalCov && v.extracnt > 0 && v.varsCount - totalCov < v.extracnt) ttcov = v.varsCount;
+        add(debugContent(cfg, al, v, ttcov, hicov));
+    }
+    auto insIt = vd.insertionVariants.find(position);
+    if (insIt != vd.insertionVariants.end()) {
+        auto c1it = vd.refCoverage.find(position + 1);
+        int runningCov = totalCov, insHicov = hicov;
+        for (const auto& [al, v] : insIt->second) {
+            if (v.varsCount == 0) continue;
+            if (al.find('&') != std::string::npos && c1it != vd.refCoverage.end()) runningCov = c1it->second;
+            int ttcov = runningCov;
+            if (v.varsCount > runningCov && v.extracnt != 0 && v.varsCount - runningCov < v.extracnt) ttcov = v.varsCount;
+            if (ttcov < v.varsCount) {
+                ttcov = v.varsCount;
+                if (c1it != vd.refCoverage.end() && ttcov < c1it->second - v.varsCount) ttcov = c1it->second;
+                runningCov = ttcov;
+            }
+            if (insHicov < v.highQualityReadsCount) insHicov = v.highQualityReadsCount;
+            add("I" + debugContent(cfg, al, v, ttcov, insHicov));
+        }
+    }
+    return out;
+}
+
 std::vector<Variant> callVariants(const Config& cfg, const Region& region,
                                   const VariationData& vd, Reference& ref) {
     std::vector<Variant> result;
@@ -256,6 +311,7 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
         // High-quality coverage = sum of hi-qual reads across alleles at this position.
         int hicov = 0;
         for (const auto& [al, v] : alleleMap) hicov += v.highQualityReadsCount;
+        const std::string dbg = cfg.debug ? buildDebugString(cfg, vd, position, totalCov, hicov) : std::string();
 
         // genotype1 = dominant description string, shared by every variant row at this position
         // (ToVarsBuilder.collectReferenceVariants). If the reference variant has frequency >= -f it
@@ -646,6 +702,7 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
               if (!cfg.doPileup && !isGoodVar(cfg, probe, refHicnt, roundN(refMeanMapq, 1), vd.splice)) continue; }
             if (var.vartype == "Complex") adjComplexVar(var);   // SimplePostProcessModule.adjComplex
             if (cfg.disableSV && hasAnySV(var.varallele)) continue;   // ToVarsBuilder.java:951
+            var.debug = dbg;
             result.push_back(std::move(var));
         }
 
@@ -762,6 +819,7 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
                   if (!cfg.doPileup && !isGoodVar(cfg, probe, refHicnt, roundN(refMeanMapq, 1), vd.splice)) continue; }
                 if (var.vartype == "Complex") adjComplexVar(var);   // SimplePostProcessModule.adjComplex
                 if (cfg.disableSV && hasAnySV(var.varallele)) continue;   // ToVarsBuilder.java:951
+                var.debug = dbg;
                 result.push_back(std::move(var));
             }
         }
@@ -817,6 +875,7 @@ std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region
 
         int hicov = 0;
         for (const auto& [al, v] : alleleMap) hicov += v.highQualityReadsCount;
+        const std::string dbg = cfg.debug ? buildDebugString(cfg, vd, position, totalCov, hicov) : std::string();
 
         // createInsertion coverage reconciliation, identical to callVariants (lines 336-391): an
         // insertion at this position (especially an '&' complex insertion) re-bases the running
@@ -951,6 +1010,7 @@ std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region
             rv.duprate = vd.duprate();
             rv.vartype = classifyType(rv.refallele, rv.varallele);
             rv.descriptionString = std::string(1, refBase);
+            rv.debug = dbg;
             {
                 std::string genotype = positionGenotype1 + "/" + std::string(1, refBase);
                 std::string cleaned;
@@ -966,6 +1026,7 @@ std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region
         // Records a built variant into the position group with good flag + description string.
         auto record = [&](Variant&& var, const std::string& desc) {
             var.descriptionString = desc;
+            var.debug = dbg;
             // isGoodVar sees the Java-rounded frequency so a variant at exactly -f (rounds to 0.0100)
             // is retained; the stored frequency stays raw (formatting rounds identically for output).
             Variant probe = var;

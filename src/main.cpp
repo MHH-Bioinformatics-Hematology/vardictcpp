@@ -301,6 +301,7 @@ static int run(int argc, char** argv) {
     c.chimeric = has("chimeric");
     c.disableSV = has("U");                   // -U / --nosv
     c.deleteDuplicateVariants = has("deldupvar");
+    c.debug = has("D");
     if (has("Q")) { c.hasMappingQuality = true; c.mappingQuality = ival("Q", 0); }
     c.chunkSize = ival("chunk", 0);
     // --vcf: native var2vcf output (implies --fisher for the SBF/ODDRATIO columns). --noend / --vcfpass /

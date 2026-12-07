@@ -70,6 +70,8 @@ std::map<int, AmpVars> buildAmpVars(const Config& cfg, const Region& region,
         AmpVars av;
         av.variants = std::move(sp.variants);
         av.hasRef = true;
+        av.hasRefVariant = sp.hasRef;
+        if (sp.hasRef) av.refVariant = std::move(sp.referenceVariant);
         auto covIt = vd.refCoverage.find(sp.position);
         av.refTotalCov = (covIt != vd.refCoverage.end()) ? covIt->second : 0;
         result[sp.position] = std::move(av);
@@ -307,6 +309,39 @@ static void appendAmpliconRefRow(std::string& out, const Config& cfg, const Regi
 }
 
 // ------------------------------------------------------------------------------------------------
+// AmpliconOutputVariant.debugAmpVariant: one amplicon's call, space separated (a zero frequency prints as
+// the integer 0, as Java's `x == 0 ? 0 : DecimalFormat` does).
+static std::string debugAmpVariant(const Variant& v) {
+    auto df = [](const char* pat, double x) { char b[64]; std::snprintf(b, sizeof(b), pat, x); return std::string(b); };
+    auto r4 = [](double x) { char b[64]; std::snprintf(b, sizeof(b), "%.4f", x); return std::atof(b); };
+    auto zeroOr4 = [&](double x) { return r4(x) == 0 ? std::string("0") : df("%.4f", x); };
+    std::string s = std::to_string(v.totalPosCoverage) + " " + std::to_string(v.varsCount) + " "
+        + std::to_string(v.refFwd) + " " + std::to_string(v.refRev) + " " + std::to_string(v.varFwd) + " "
+        + std::to_string(v.varRev) + " " + (v.genotype.empty() ? std::string("0") : v.genotype) + " "
+        + zeroOr4(v.frequency) + " " + v.bias + " " + df("%.1f", v.pmean) + " " + (v.pstd ? "1" : "0") + " "
+        + df("%.1f", v.qmean) + " " + (v.qstd ? "1" : "0") + " " + df("%.1f", v.mapq) + " "
+        + df("%.3f", v.qratio) + " " + zeroOr4(v.hifreq) + " " + zeroOr4(v.extrafreq);
+    return s;
+}
+
+// AmpliconOutputVariant constructor with -D: DEBUG = variant.DEBUG + "\tGood<i> ..." + "\tBad<i> ...".
+// Returns false when a bad entry has no variant at all: Java's debugAmpVariant(null) then throws a
+// NullPointerException that AmpliconPostProcessModule catches, so that row is never printed.
+static bool ampliconDebug(const Variant& vref,
+                          const std::vector<std::pair<Variant, std::string>>& good,
+                          const std::vector<std::pair<Variant, std::string>>& bad,
+                          const std::vector<bool>& badNull, std::string& out) {
+    std::string goodOut, badOut;
+    for (size_t i = 0; i < good.size(); ++i)
+        goodOut += "\tGood" + std::to_string(i) + " " + debugAmpVariant(good[i].first) + " " + good[i].second;
+    for (size_t i = 0; i < bad.size(); ++i) {
+        if (badNull[i]) return false;
+        badOut += "\tBad" + std::to_string(i) + " " + debugAmpVariant(bad[i].first) + " " + bad[i].second;
+    }
+    out = vref.debug + goodOut + badOut;
+    return true;
+}
+
 // AmpliconPostProcessModule.process for one segment
 // ------------------------------------------------------------------------------------------------
 void appendAmpliconSegment(std::string& out, const Config& cfg, const std::vector<Region>& regions,
@@ -375,6 +410,7 @@ void appendAmpliconSegment(std::string& out, const Config& cfg, const std::vecto
                 } else {
                     if (cfg.fisher) appendAmpliconRefRowFisher(out, cfg, rg, position, nocov);
                     else appendAmpliconRefRow(out, cfg, rg, position, nocov);
+                    if (cfg.debug) out.insert(out.size() - 1, "\t");   // DEBUG is the empty string
                     continue;
                 }
             } else {
@@ -411,6 +447,7 @@ void appendAmpliconSegment(std::string& out, const Config& cfg, const std::vecto
             int initialGvscnt = countVariantOnAmplicons(vref, goodVariantsOnAmp);
             int currentGvscnt = initialGvscnt;
             std::vector<std::pair<Variant, std::string>> badVariants;
+            std::vector<bool> badNull;   // entries Java holds as null (see ampliconDebug)
             if (initialGvscnt != (int)ampliconRegions.size() || flag) {
                 for (int amp : ampliconRegions) {
                     const Region& reg = regions[amp];
@@ -421,12 +458,13 @@ void appendAmpliconSegment(std::string& out, const Config& cfg, const std::vecto
                         auto vit = vars[amp].find(position);
                         const AmpVars* vtmp = (vit == vars[amp].end()) ? nullptr : &vit->second;
                         if (vtmp && !vtmp->variants.empty()) {
-                            badVariants.push_back({vtmp->variants[0], regStr});
+                            badVariants.push_back({vtmp->variants[0], regStr}); badNull.push_back(false);
                         } else if (vtmp && vtmp->hasRef) {
-                            Variant rv; rv.totalPosCoverage = vtmp->refTotalCov;
-                            badVariants.push_back({rv, regStr});
+                            Variant rv = vtmp->hasRefVariant ? vtmp->refVariant : Variant();
+                            if (!vtmp->hasRefVariant) rv.totalPosCoverage = vtmp->refTotalCov;
+                            badVariants.push_back({rv, regStr}); badNull.push_back(!vtmp->hasRefVariant);
                         } else {
-                            badVariants.push_back({Variant(), regStr});
+                            badVariants.push_back({Variant(), regStr}); badNull.push_back(true);
                         }
                     } else if ((vref.startPosition < reg.insertEnd && reg.insertEnd < vref.endPosition) ||
                                (vref.startPosition < reg.insertStart && reg.insertStart < vref.endPosition)) {
@@ -440,8 +478,15 @@ void appendAmpliconSegment(std::string& out, const Config& cfg, const std::vecto
                               ? goodVariants[0].second
                               : rg.chr + ":" + std::to_string(position) + "-" + std::to_string(position);
             int totalVariantsCount = currentGvscnt + (int)badVariants.size();
+            std::string dbgCols;
+            if (cfg.debug && !ampliconDebug(vref, goodVariants, badVariants, badNull, dbgCols)) {
+                std::fprintf(stderr, "Error: position %d of %s: NullPointerException in amplicon -D listing, row skipped\n",
+                             position, rg.chr.c_str());
+                continue;
+            }
             if (cfg.fisher) appendAmpliconRowFisher(out, cfg, rg, vref, seg, currentGvscnt, totalVariantsCount, nocov, flag);
             else appendAmpliconRow(out, cfg, rg, vref, seg, currentGvscnt, totalVariantsCount, nocov, flag);
+            if (cfg.debug) out.insert(out.size() - 1, "\t" + dbgCols);
         }
     }
 }

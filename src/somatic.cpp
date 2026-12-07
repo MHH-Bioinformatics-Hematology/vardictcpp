@@ -199,6 +199,7 @@ static std::string combineAnalysis(const Config& cfg, const CombineFn& combine,
 
 // --fisher mode flag (set from cfg.fisher in appendSomaticRegion; constant across threads).
 static bool g_somaticFisher = false;
+static bool g_somaticDebug = false;
 
 // Fisher-mode numeric formatting, matching getRoundedValueToPrint: pre-round to N dp (roundHalfEven),
 // then integral -> "%.0f" else "%.*f" with trailing zeros stripped.
@@ -295,6 +296,7 @@ static void printSomatic(std::string& out, const std::string& sample, const Regi
         double pl = cf.getPValueLess(), pg = cf.getPValueGreater();
         out += "\t"; out += getRndFs(5, pl < pg ? pl : pg); out += "\t"; out += cf.getOddRatio();
     }
+    if (g_somaticDebug) { out += "\t"; out += begin->debug; }   // SomaticOutputVariant: DEBUG = beginVariant.DEBUG
     out += "\n";
 }
 
@@ -465,6 +467,7 @@ void appendSomaticRegion(std::string& out, const Config& cfg, const Region& regi
                          const std::vector<SomaticPosition>& normal,
                          const CombineFn& combine) {
     g_somaticFisher = cfg.fisher;
+    g_somaticDebug = cfg.debug;
     // Column 1 is GlobalReadOnlyScope.sample as VarDictLauncher derives it: the tumor name for -R
     // (getSampleNamesSomatic splits -N "T|N"), the whole -N string for a BED; the normal name is used
     // only by var2vcf_paired (cfg.sample2).

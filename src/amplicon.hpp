@@ -16,6 +16,8 @@ struct AmpVars {
     std::vector<Variant> variants;
     bool hasRef = false;
     int  refTotalCov = 0;
+    bool hasRefVariant = false;
+    Variant refVariant;   // Vars.referenceVariant (full fields; used by the -D good/bad listing)
 };
 
 // RegionBuilder.buildAmpRegions: parse an 8-column amplicon BED into segments. Regions are grouped by
