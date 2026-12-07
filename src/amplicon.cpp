@@ -171,7 +171,7 @@ static std::string getRndF(int d, double v) {
 static void appendAmpliconRowFisher(std::string& out, const Config& cfg, const Region& rg,
                                     const Variant& v, const std::string& seg,
                                     int goodVariantsCount, int totalVariantsCount, int noCoverage, bool flag) {
-    FisherExact fisher(v.refFwd, v.refRev, v.varFwd, v.varRev);
+    FisherExact fisher(v.refFwd, v.refRev, v.varFwd, v.varRev, cfg.vcf);
     std::string pvalue = getRndF(5, fisher.getPValue());
     std::string oddratio = fisher.getOddRatio();
     std::string af    = getRndF(4, rheF(4, v.frequency));
