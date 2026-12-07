@@ -50,6 +50,7 @@ struct Config {
     std::string delimiter = "\t"; // -d  (a Java regex, as String.split)
     bool uniqueModeAlignment = false;    // -u
     bool uniqueModeSecondInPair = false; // -UN
+    bool moveIndelsTo3 = false; // -3
     bool debug = false;       // -D / --debug: append the DEBUG column
     bool printerErr = false;  // -DP ERR: variant rows go to stderr (header stays on stdout)
     bool hasMappingQuality = false;

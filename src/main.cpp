@@ -301,6 +301,7 @@ static int run(int argc, char** argv) {
     c.disableSV = has("U");                   // -U / --nosv
     c.deleteDuplicateVariants = has("deldupvar");
     c.debug = has("D");
+    c.moveIndelsTo3 = has("3");
     c.uniqueModeAlignment = has("u");
     c.uniqueModeSecondInPair = has("UN");
     c.referenceExtension = ival("Y", 1200);

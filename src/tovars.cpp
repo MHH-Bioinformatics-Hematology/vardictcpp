@@ -591,6 +591,7 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
                     if (msi < m2.msi) { msi = m2.msi; msint = m2.msintLen; } // shift3 unchanged
                     if (dl > 0 && msi <= (double)shift3 / dl) msi = (double)shift3 / dl;
                     var.msi = msi; var.shift3 = shift3; var.msint = msint;
+                    if (cfg.moveIndelsTo3 && !complexDel) var.startPosition += shift3;   // -3: ToVarsBuilder.java:731
                     if (!complexDel) {
                         std::string delseq;
                         for (int i = 0; i < dl; ++i) if (ref.has(position + i)) delseq += ref.at(position + i);
@@ -807,6 +808,7 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
                     if (msi < m2.msi) { msi = m2.msi; msint = m2.msintLen; }
                     if (!ins.empty() && msi <= m.shift3 / (double)ins.size()) msi = m.shift3 / (double)ins.size();
                     var.msi = msi; var.shift3 = m.shift3; var.msint = msint;
+                    if (cfg.moveIndelsTo3) { var.startPosition += m.shift3; var.endPosition += m.shift3; }   // -3: ToVarsBuilder.java:685
                 }
                 var.qratio = v.lowQualityReadsCount > 0
                            ? (double)v.highQualityReadsCount / v.lowQualityReadsCount
@@ -1154,6 +1156,7 @@ std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region
                     if (msi < m2.msi) { msi = m2.msi; msint = m2.msintLen; }
                     if (dl > 0 && msi <= (double)shift3 / dl) msi = (double)shift3 / dl;
                     var.msi = msi; var.shift3 = shift3; var.msint = msint;
+                    if (cfg.moveIndelsTo3 && !complexDel) var.startPosition += shift3;   // -3: ToVarsBuilder.java:731
                     if (!complexDel) {
                         std::string delseq;
                         for (int i = 0; i < dl; ++i) if (ref.has(position + i)) delseq += ref.at(position + i);
@@ -1331,6 +1334,7 @@ std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region
                     if (msi < m2.msi) { msi = m2.msi; msint = m2.msintLen; }
                     if (!ins.empty() && msi <= m.shift3 / (double)ins.size()) msi = m.shift3 / (double)ins.size();
                     var.msi = msi; var.shift3 = m.shift3; var.msint = msint;
+                    if (cfg.moveIndelsTo3) { var.startPosition += m.shift3; var.endPosition += m.shift3; }   // -3: ToVarsBuilder.java:685
                 }
                 var.qratio = v.lowQualityReadsCount > 0
                            ? (double)v.highQualityReadsCount / v.lowQualityReadsCount
