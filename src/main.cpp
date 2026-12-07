@@ -247,6 +247,8 @@ static int run(int argc, char** argv) {
     c.printHeader = has("h");
     c.chimeric = has("chimeric");
     c.outputSplicing = has("i");
+    c.crisprCuttingSite = ival("J", "0");
+    c.crisprFilteringBp = ival("j", "0");
     if (has("k")) c.performLocalRealignment = std::atoi(val("k", "1").c_str()) != 0;
     c.chunkSize = ival("chunk", "0");
     // --vcf: native var2vcf output (implies --fisher for the SBF/ODDRATIO columns). --noend / --vcfpass /
@@ -367,7 +369,7 @@ static int run(int argc, char** argv) {
     }
 
     if (c.outputSplicing && c.printHeader) std::fputs("Sample\tChr\tIntron\tIntron count\n", stdout);  // SplicingMode.printHeader
-    else if (c.printHeader) { if (c.somatic) printSomaticHeader(stdout); else printHeader(stdout); }
+    else if (c.printHeader) { if (c.somatic) printSomaticHeader(stdout); else printHeader(stdout, c.crisprCuttingSite != 0); }
 
     // Process one region into a fresh output buffer. Each call uses its own Reference/CigarParser so
     // it is safe to run concurrently (htslib faidx/BAM handles are not shared across threads). vd is

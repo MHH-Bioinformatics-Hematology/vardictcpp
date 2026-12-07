@@ -83,6 +83,53 @@ static void applyComplexGrammar(const std::string& descriptionString, Reference&
     }
 }
 
+// CRISPR mode (-J): move an indel toward the cutting site (ToVarsBuilder.java:849-905). Runs on the final
+// alleles/positions of every variant just before the flanking sequences are cut, using the MSI shift3.
+static std::string classifyType(const std::string& ref, const std::string& alt);
+static void crisprAdjust(const Config& cfg, Reference& ref, Variant& v) {
+    const int cutSite = cfg.crisprCuttingSite;
+    if (cutSite == 0) return;
+    std::string& refallele = v.refallele; std::string& varallele = v.varallele;
+    if (refallele.size() > 1 && varallele.size() > 1) {        // fix 5' for complex; adjComplex takes the 3'
+        size_t n = 0;
+        while (refallele.size() > n + 1 && varallele.size() > n + 1 && refallele[n] == varallele[n]) n++;
+        if (n != 0) { v.startPosition += (int)n; refallele = refallele.substr(n); varallele = varallele.substr(n); }
+    }
+    if (refallele.size() != varallele.size() && !refallele.empty() && !varallele.empty() && refallele[0] == varallele[0]) {
+        int startPosition = v.startPosition, endPosition = v.endPosition;
+        if (!(startPosition == cutSite || endPosition == cutSite)) {
+            int n = 0;
+            const int shift3 = v.shift3;
+            int dis = std::min(std::abs(cutSite - startPosition), std::abs(cutSite - endPosition));
+            if (startPosition < cutSite) {
+                while (startPosition + n < cutSite && n < shift3 && endPosition + n != cutSite) n++;
+                if (std::abs(startPosition + n - cutSite) > dis && std::abs(endPosition + n - cutSite) > dis) n = 0;
+            }
+            if (endPosition < cutSite && n == 0) {
+                if (std::abs(endPosition - cutSite) <= std::abs(startPosition - cutSite))
+                    while (endPosition + n < cutSite && n < shift3) n++;
+            }
+            if (n > 0) {
+                startPosition += n; endPosition += n;
+                refallele.clear();
+                for (int i = startPosition; i <= endPosition; ++i) refallele += ref.has(i) ? ref.at(i) : '?';
+                std::string tva;
+                if (refallele.size() < varallele.size()) {      // insertion: rotate the inserted sequence
+                    tva = varallele.substr(1);
+                    if (tva.size() > 1) {
+                        size_t ttn = (size_t)n % tva.size();
+                        if (ttn != 0) tva = tva.substr(ttn) + tva.substr(0, ttn);
+                    }
+                }
+                varallele = std::string(1, ref.has(startPosition) ? ref.at(startPosition) : '?') + tva;
+                v.startPosition = startPosition; v.endPosition = endPosition;
+            }
+            v.crispr = n;
+        }
+    }
+    v.vartype = classifyType(v.refallele, v.varallele);   // vartype is derived after ToVarsBuilder (SimplePostProcessModule:83)
+}
+
 // Variant.adjComplex (SimplePostProcessModule): trim the shared 5' prefix and 3' suffix of a Complex
 // variant's ref/alt (keeping >= 1 base each side), shifting start/end and the flanking sequences.
 // Applied to Complex variants only, exactly as VarDictJava's post-processing does.
@@ -627,6 +674,7 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
             }
 
             // Reference-context flanks: 20 bp windows (ToVarsBuilder REF_20_BASES).
+            crisprAdjust(cfg, ref, var);
             for (int i = 20; i >= 1; --i) if (var.startPosition - i >= 1 && ref.has(var.startPosition - i)) var.leftseq += ref.at(var.startPosition - i);
             for (int i = 1; i <= 20; ++i) if (ref.has(var.endPosition + i)) var.rightseq += ref.at(var.endPosition + i);
 
@@ -746,6 +794,7 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
                            : (double)v.highQualityReadsCount / 0.5;
                 var.bias = refBiasFlag
                          + ";" + std::to_string(strandBias(var.varFwd, var.varRev, cfg.minBiasReads, cfg.bias));
+                crisprAdjust(cfg, ref, var);
                 for (int i = 20; i >= 1; --i) if (var.startPosition - i >= 1 && ref.has(var.startPosition - i)) var.leftseq += ref.at(var.startPosition - i);
                 for (int i = 1; i <= 20; ++i) if (ref.has(var.endPosition + i)) var.rightseq += ref.at(var.endPosition + i);
                 { Variant probe = var; roundProbeForFilter(probe);
@@ -1160,6 +1209,7 @@ std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region
                 for (char ch : genotype) { if (ch == '&' || ch == '#') continue; cleaned += (ch == '^') ? 'i' : ch; }
                 var.genotype = cleaned;
             }
+            crisprAdjust(cfg, ref, var);
             for (int i = 20; i >= 1; --i) if (var.startPosition - i >= 1 && ref.has(var.startPosition - i)) var.leftseq += ref.at(var.startPosition - i);
             for (int i = 1; i <= 20; ++i) if (ref.has(var.endPosition + i)) var.rightseq += ref.at(var.endPosition + i);
 
@@ -1263,6 +1313,7 @@ std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region
                            : (double)v.highQualityReadsCount / 0.5;
                 var.bias = refBiasFlag
                          + ";" + std::to_string(strandBias(var.varFwd, var.varRev, cfg.minBiasReads, cfg.bias));
+                crisprAdjust(cfg, ref, var);
                 for (int i = 20; i >= 1; --i) if (var.startPosition - i >= 1 && ref.has(var.startPosition - i)) var.leftseq += ref.at(var.startPosition - i);
                 for (int i = 1; i <= 20; ++i) if (ref.has(var.endPosition + i)) var.rightseq += ref.at(var.endPosition + i);
                 // Insertion description strings are stored under "+<seq>" like createInsertion's key.
