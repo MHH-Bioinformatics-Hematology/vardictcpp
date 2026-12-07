@@ -7,6 +7,12 @@ namespace vardict {
 
 // VarDict strand-bias flag (data/VariationUtils.strandBias). 0 = one strand only / too few,
 // 1 = biased, 2 = both strands well represented.
+// ToVarsBuilder.java:951: with -U/--nosv, variants whose allele matches ANY_SV "<(...)>" are removed.
+static bool isAnySvAllele(const std::string& va) {
+    size_t lt = va.find('<');
+    return lt != std::string::npos && lt + 4 < va.size() && va[lt + 4] == '>';
+}
+
 static int strandBias(int fwd, int rev, int minBiasReads, double bias) {
     if (fwd + rev <= 12) {
         return (fwd > 0 && rev > 0) ? 2 : 0;
@@ -940,6 +946,7 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
                 var.rawStart = var.startPosition;   // start before SimplePostProcessModule.adjComplex (java:73 test)
             if (var.vartype == "Complex") adjComplexVar(var);   // SimplePostProcessModule.adjComplex
                 var.descriptionString = allele;
+                if (cfg.disableSV && isAnySvAllele(var.varallele)) continue;
                 result.push_back(std::move(var));
             }
         }
@@ -1159,6 +1166,7 @@ std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region
         // Records a built variant into the position group with good flag + description string.
         auto record = [&](Variant&& var, const std::string& desc) {
             var.descriptionString = desc;
+            if (cfg.disableSV && isAnySvAllele(var.varallele)) return;
             // isGoodVar sees the Java-rounded frequency so a variant at exactly -f (rounds to 0.0100)
             // is retained; the stored frequency stays raw (formatting rounds identically for output).
             Variant probe = var;

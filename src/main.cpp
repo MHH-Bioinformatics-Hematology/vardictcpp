@@ -252,6 +252,7 @@ static int run(int argc, char** argv) {
     c.numberNucleotideToExtend = ival("x", "0");
     if (has("F")) { c.samFilterFlag = (int)std::strtol(opt["F"].c_str(), nullptr, 0); c.samFilterIsZeroStr = opt["F"] == "0"; }
     if (has("Q")) { c.hasMappingQuality = true; c.mappingQuality = ival("Q", "0"); }
+    c.disableSV = has("U") || has("nosv");   // CmdParser.java:152 (-U / --nosv)
     c.zeroBased = has("z");
     c.uniqueModeAlignment = has("u");
     c.uniqueModeSecondInPair = has("UN");
