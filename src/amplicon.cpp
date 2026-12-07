@@ -19,9 +19,7 @@ std::vector<std::vector<Region>> buildAmpRegions(const std::vector<std::string>&
     std::vector<std::string> chrOrder;
     for (const std::string& line : segRaws) {
         if (line.empty() || line[0] == '#') continue;
-        std::vector<std::string> f;
-        std::stringstream ss(line); std::string tok;
-        while (std::getline(ss, tok, '\t')) f.push_back(tok);
+        std::vector<std::string> f = splitRegex(line, cfg.delimiter);
         if (f.size() < 8) continue;
         Region r;
         r.chr = f[0];

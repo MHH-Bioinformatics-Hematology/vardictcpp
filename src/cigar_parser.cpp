@@ -431,12 +431,18 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
             int tail = (cigv.back().second == 'S') ? cigv.back().first : 0;
             if (lead >= 10 && lead <= 99 && tail >= 10) continue;
         }
+        // -M: CigarParser.java:309 drops a read whose matched+inserted length (post-modifyCigar) is below minmatch.
+        if (cfg_.minMatch != 0) {
+            int mi = 0;
+            for (auto& e : cigv) if (e.second == 'M' || e.second == 'I') mi += e.first;
+            if (mi < cfg_.minMatch) continue;
+        }
         // maxReadLength is updated AFTER modifyCigar (CigarParser l.307-309: getSoftClippedLength of
         // the MODIFIED cigar), so the CigarModifier chimeric-clip check for THIS read sees only the
         // PREVIOUS reads' max -- a read cannot use its own length to justify dropping its own soft
         // clip via the `abs(pos - seed) < 2*maxReadLength` gate. Value = M+I+S of the modified cigar.
+        int solen = 0;   // totalLengthIncludingSoftClipped
         {
-            int solen = 0;
             for (auto& e : cigv)
                 if (e.second=='M'||e.second=='I'||e.second=='S'||e.second=='='||e.second=='X') solen += e.first;
             if (solen > out.maxReadLength) out.maxReadLength = solen;
@@ -518,8 +524,14 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                 int moffset = 0;    // findOffset carry into the next M segment
                 int i = carryOffset;
                 while (i < len) {
+                    // -T: isTrimAtOptTBases (CigarParser.java:636-644): skip counting past T bases from the read end.
+                    const bool trim = cfg_.trimBasesAfter != 0 &&
+                        (!reverse ? qpos > cfg_.trimBasesAfter : solen - qpos > cfg_.trimBasesAfter);
                     char ch1 = bseq[qpos];
-                    if (ch1 == 'N') { rpos++; qpos++; rpe++; i++; continue; }
+                    if (ch1 == 'N') {
+                        if (cfg_.includeNInTotalDepth) out.refCoverage[rpos]++;   // -K (CigarParser.java:397)
+                        rpos++; qpos++; rpe++; i++; continue;
+                    }
                     double q = bqual[qpos];
                     int qbases = 1;     // bases counted for reference coverage / position averaging
                     int qibases = 0;    // inserted bases counted only for quality averaging
@@ -608,7 +620,7 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                     }
 
                     int pos = rpos - qbases + 1;                  // leftmost covered position
-                    if (pos >= rlo && pos <= rhi && s.find('N') == std::string::npos) {
+                    if (!trim && pos >= rlo && pos <= rhi && s.find('N') == std::string::npos) {
                         double qavg = q / (qbases + qibases);
                         int tp = rpe < rlen - rpe ? rpe + 1 : rlen - rpe;
                         bool isIns = (!s.empty() && s[0] == '+');

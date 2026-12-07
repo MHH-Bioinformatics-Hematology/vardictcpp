@@ -44,6 +44,10 @@ struct Config {
     int INSSTDAMT = 4;        // -A  number of insert-size SDs for the SV threshold
     bool disableSV = false;   // -U / --nosv
     bool deleteDuplicateVariants = false; // --deldupvar
+    int referenceExtension = 1200; // -Y
+    int trimBasesAfter = 0;   // -T
+    bool includeNInTotalDepth = false; // -K
+    std::string delimiter = "\t"; // -d  (a Java regex, as String.split)
     bool debug = false;       // -D / --debug: append the DEBUG column
     bool printerErr = false;  // -DP ERR: variant rows go to stderr (header stays on stdout)
     bool hasMappingQuality = false;

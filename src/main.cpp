@@ -22,6 +22,7 @@
 #include "region.hpp"
 #include "reference.hpp"
 #include "simd.hpp"
+#include "util.hpp"
 
 #ifndef VARDICTCPP_VERSION
 #define VARDICTCPP_VERSION "4"
@@ -91,9 +92,7 @@ static std::vector<Region> loadBed(const Config& c) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty() || line[0] == '#') continue;
         if (line.rfind("track", 0) == 0 || line.rfind("browser", 0) == 0) continue;
-        std::vector<std::string> f;
-        std::stringstream ss(line); std::string tok;
-        while (std::getline(ss, tok, '\t')) f.push_back(tok);
+        std::vector<std::string> f = splitRegex(line, c.delimiter);
         const std::string where = "BED '" + c.bed + "' line " + std::to_string(lineno);
         if ((int)f.size() < need) {
             throw std::runtime_error(where + ": found " + std::to_string(f.size()) +
@@ -302,6 +301,11 @@ static int run(int argc, char** argv) {
     c.disableSV = has("U");                   // -U / --nosv
     c.deleteDuplicateVariants = has("deldupvar");
     c.debug = has("D");
+    c.referenceExtension = ival("Y", 1200);
+    c.trimBasesAfter = ival("T", 0);
+    c.minMatch = has("M") ? ival("M", 0) : 0;
+    c.includeNInTotalDepth = has("K");
+    c.delimiter = val("d", "\t");
     // CmdParser.java:172-179: -DP picks the printer for variant rows; only "ERR" differs (System.err), any
     // other value falls back to OUT. The header is always printed on System.out (Mode.printHeader).
     c.printerErr = has("DP") && opt["DP"] == "ERR";
@@ -397,7 +401,7 @@ static int run(int argc, char** argv) {
         for (auto& seg : segments) {
             std::vector<std::map<int, AmpVars>> vars;
             for (auto& region : seg) {
-                ref.load(region.chr, region.start, region.end, 1200 + c.numberNucleotideToExtend);
+                ref.load(region.chr, region.start, region.end, c.referenceExtension + c.numberNucleotideToExtend);
                 VariationData vd;
                 CigarParser(c, ref, bam).process(region, vd);
                 adjustMNP(vd, ref, c, region);
@@ -494,7 +498,7 @@ static int run(int argc, char** argv) {
     // realignment/softclip window (2*maxReadLength) matches the tumor's read length, not its own. The
     // tumor (BAM1) and all simple-mode runs seed 0 (SomaticMode.java:107).
     auto runPipeline = [&](Reference& ref, BamReader& b, const Region& region, int initMaxRL = 0) {
-        ref.load(region.chr, region.start, region.end, 1200 + c.numberNucleotideToExtend);
+        ref.load(region.chr, region.start, region.end, c.referenceExtension + c.numberNucleotideToExtend);
         VariationData vd;
         vd.maxReadLength = initMaxRL;
         CigarParser(c, ref, b).process(region, vd);
@@ -527,7 +531,7 @@ static int run(int argc, char** argv) {
     // accumulate), then the same realign/SV/adjSNV sequence as runPipeline. Mirrors SomaticMode.pipeline
     // invoked with bam = bam1:bam2 inside SomaticPostProcessModule.combineAnalysis.
     auto runMergedPipeline = [&](Reference& ref, BamReader& b1, BamReader& b2, const Region& region) {
-        ref.load(region.chr, region.start, region.end, 1200 + c.numberNucleotideToExtend);
+        ref.load(region.chr, region.start, region.end, c.referenceExtension + c.numberNucleotideToExtend);
         VariationData vd;
         CigarParser(c, ref, b1).process(region, vd);
         CigarParser(c, ref, b2).process(region, vd);
