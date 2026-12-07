@@ -612,7 +612,9 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                         bool isIns = (!s.empty() && s[0] == '+');
                         if (isIns) out.positionToInsertionCount[pos][s]++;
                         else if (isMnpDesc(s)) out.mnp[pos][s]++;
-                        Variation& v = isIns ? out.insertionVariants[pos][s] : out.nonInsertionVariants[pos][s];
+                        Variation& v = isIns ? out.insertionVariants[pos][s]
+                                             : (s.size() == 1 ? out.nonInsertionVariants[pos].base(s[0])
+                                                              : out.nonInsertionVariants[pos][s]);
                         if (!v.pstd && v.pp != 0 && tp != v.pp) v.pstd = true;
                         if (!v.qstd && v.pq != 0 && qavg != v.pq) v.qstd = true;
                         v.varsCount++;
@@ -766,7 +768,7 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                     // Finding 4: insertion at the read edge (2nd CIGAR op, first op a soft/hard clip) --
                     // add one anchor reference observation + coverage so the insertion AF can't exceed 1.
                     if (k == 1 && !cigv.empty() && (cigv[0].second == 'S' || cigv[0].second == 'H') && ref_.has(p)) {
-                        Variation& tt = out.nonInsertionVariants[p][std::string(1, ref_.at(p))];
+                        Variation& tt = out.nonInsertionVariants[p].base(ref_.at(p));
                         tt.incDir(reverse);
                         tt.varsCount++;
                         tt.pstd = v.pstd; tt.qstd = v.qstd;
@@ -952,7 +954,7 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                     int el = len;    // remaining soft-clip length
                     while (el - 1 >= 0 && st - 1 > 0 && ref_.has(st - 1) &&
                            bseq[el - 1] == ref_.at(st - 1) && bqual[el - 1] > 10) {
-                        Variation& v = out.nonInsertionVariants[st - 1][std::string(1, ref_.at(st - 1))];
+                        Variation& v = out.nonInsertionVariants[st - 1].base(ref_.at(st - 1));
                         addCnt(v, reverse, el, bqual[el - 1], mapq, nm, cfg_.goodq);
                         if (st - 1 >= rlo && st - 1 <= rhi) out.refCoverage[st - 1]++;
                         st--; el--;
@@ -989,7 +991,7 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                     int rpeLocal = rpe;
                     while (qp < c.l_qseq && ref_.has(st) &&
                            bseq[qp] == ref_.at(st) && bqual[qp] > 10) {
-                        Variation& v = out.nonInsertionVariants[st][std::string(1, ref_.at(st))];
+                        Variation& v = out.nonInsertionVariants[st].base(ref_.at(st));
                         addCnt(v, reverse, rlen - rpeLocal, bqual[qp], mapq, nm, cfg_.goodq);
                         if (st >= rlo && st <= rhi) out.refCoverage[st]++;
                         qp++; st++; el--; rpeLocal++;
