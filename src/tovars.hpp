@@ -47,6 +47,7 @@ struct Variant {
     // cross-sample matching) and whether it passes isGoodVar (with Java-rounded frequency).
     std::string descriptionString;
     bool good = false;
+    std::string debug;          // -D: Variant.DEBUG (" & "-joined per-allele debug lines of its position)
     int rawStart = 0;          // startPosition before adjComplex (pileup ref-row decision)
     bool nullRecord = false;   // -p: SimpleOutputVariant(null, ...) row (empty genotype/flanks)
 };

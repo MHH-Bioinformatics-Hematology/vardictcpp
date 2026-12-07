@@ -5,8 +5,29 @@
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
+#include <regex>
+#include <vector>
 
 namespace vardict {
+
+// String.split(regex): trailing empty strings dropped; a leading empty field is kept (a zero-width match at
+// the start never produces one). The default "\t" and other plain single characters skip the regex engine.
+inline std::vector<std::string> splitRegex(const std::string& line, const std::string& delim) {
+    std::vector<std::string> f;
+    if (delim.size() == 1 && std::string(".$|()[{^?*+\\").find(delim[0]) == std::string::npos) {
+        size_t b = 0;
+        for (;;) { size_t e = line.find(delim[0], b); if (e == std::string::npos) { f.push_back(line.substr(b)); break; }
+                   f.push_back(line.substr(b, e - b)); b = e + 1; }
+    } else if (delim == "\\t") {
+        return splitRegex(line, "\t");
+    } else {
+        std::regex rx(delim);
+        std::sregex_token_iterator it(line.begin(), line.end(), rx, -1), end;
+        for (; it != end; ++it) f.push_back(it->str());
+    }
+    while (!f.empty() && f.back().empty()) f.pop_back();
+    return f;
+}
 
 // substr(string, idx): Perl-style; negative idx counts from the right end.
 inline std::string substr(const std::string& s, int idx) {
