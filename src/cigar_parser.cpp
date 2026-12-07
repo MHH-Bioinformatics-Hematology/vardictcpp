@@ -677,6 +677,12 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
             }
             case 'I': {
                 carryOffset = 0;  // CigarParser resets offset before processing an insertion
+                // skipIndelNextToIntron (CigarParser.java:915, 1676): insertions adjacent to an intron are
+                // ignored; only the including-soft-clip read cursor advances (Java 916-919).
+                if ((k + 1 < cigv.size() && cigv[k + 1].second == 'N') || (k > 0 && cigv[k - 1].second == 'N')) {
+                    qpos += len;
+                    break;
+                }
                 int p = rpos - 1; // insertion anchored to preceding reference base (VarDict convention)
                 std::string ins;
                 double qsum = 0;
