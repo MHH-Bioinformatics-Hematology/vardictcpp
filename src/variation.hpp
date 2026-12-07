@@ -220,6 +220,7 @@ struct Sclip : Variation {
     std::string sequence;
     bool sequenceSet = false;   // Java: Sclip.sequence != null (findconseq result cached, even when empty)
     bool used = false;
+    int insOrder = 0;   // creation sequence (Java HashMap bucket-chain order); 0 = unset
     int start=0, end=0, mstart=0, mend=0, mlen=0, disc=0, softp=0;
     std::map<int,int> soft;
     std::vector<int> softOrder;   // insertion order of `soft` keys (Java: LinkedHashMap, Sclip.java:41)

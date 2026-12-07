@@ -1,4 +1,5 @@
 #include "somatic.hpp"
+#include "verbose.hpp"
 #include "util.hpp"   // Perl-style substr (negative-index) used by adjComplex
 #include "fisher.hpp"
 #include <cstdio>
@@ -147,7 +148,8 @@ static bool minusNumNum(const std::string& s) {
 // or "" (unchanged). Mirrors the Java field arithmetic and clamps exactly.
 static std::string combineAnalysis(const Config& cfg, const CombineFn& combine,
                                    const Variant& variant1, Variant& variant2,
-                                   int position, const std::string& desc) {
+                                   int position, const std::string& desc, const std::string& chrName) {
+    if (VERBOSE) vlog("Start Combine ", position, " ", desc, "\n");   // SomaticPostProcessModule.java:391
     // Don't do it for structural variants.
     if (variant1.endPosition - variant1.startPosition > cfg.SVMINLEN) return "";
     if (!combine) return ""; // callback disabled -> no refinement
@@ -155,6 +157,7 @@ static std::string combineAnalysis(const Config& cfg, const CombineFn& combine,
     if (!combine(variant1.startPosition, variant1.endPosition, position, desc, vref)) {
         return "FALSE"; // no matching merged variant (Java: getVarMaybe == null)
     }
+    if (VERBOSE) vlog("Combine: 1: ", variant1.varsCount, " comb: ", vref.varsCount, "\n");   // java:410
     if (vref.varsCount - variant1.varsCount >= cfg.minReads) {
         variant2.totalPosCoverage = std::max(0, vref.totalPosCoverage - variant1.totalPosCoverage);
         variant2.varsCount        = std::max(0, vref.varsCount        - variant1.varsCount);
@@ -192,6 +195,7 @@ static std::string combineAnalysis(const Config& cfg, const CombineFn& combine,
                         std::to_string(strandBiasLocal(variant2.varFwd, variant2.varRev, cfg));
         return "Germline";
     } else if (vref.varsCount < variant1.varsCount - 2) {
+        if (VERBOSE) vlog("Combine produce less: ", chrName, " ", position, " ", desc, " ", vref.varsCount, " ", variant1.varsCount, "\n");   // java:467
         return "FALSE";
     }
     return "";
@@ -369,7 +373,7 @@ static void printVariationsFromFirstSample(std::string& out, const Config& cfg, 
             Variant v2nt2; // Java: new Variant() placeholder, filled by combineAnalysis on Germline
             if (vref.vartype != "SNV" && (nt.size() > 10 || minusNumNum(nt))) {
                 if (vref.varsCount < cfg.minReads + 3 && nt.find('<') == std::string::npos) {
-                    std::string newtype = combineAnalysis(cfg, combine, vref, v2nt2, position, nt);
+                    std::string newtype = combineAnalysis(cfg, combine, vref, v2nt2, position, nt, region.chr);
                     if (newtype == "FALSE") { ++n; continue; }
                     if (!newtype.empty()) type = newtype;
                 }
@@ -435,7 +439,7 @@ static void printVariationsFromSecondSample(std::string& out, const Config& cfg,
         std::string newType;
         if (v2var0.varsCount < cfg.minReads + 3 && descriptionString.find('<') == std::string::npos
                 && (descriptionString.size() > 10 || minusNumNum(descriptionString))) {
-            newType = combineAnalysis(cfg, combine, v2var0, v1nt, position, descriptionString);
+            newType = combineAnalysis(cfg, combine, v2var0, v1nt, position, descriptionString, region.chr);
             if (newType == "FALSE") continue;
         }
         const Variant* varForPrint;

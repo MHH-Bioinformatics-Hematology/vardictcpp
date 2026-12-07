@@ -7,8 +7,36 @@
 #include <algorithm>
 #include <regex>
 #include <vector>
+#include <atomic>
+#include <cstdint>
 
 namespace vardict {
+
+// java.util.Random (48-bit LCG), shared by all threads with a lock-free CAS exactly like the JDK, as
+// RecordPreprocessor.RND is. Used for -Z downsampling.
+class JavaRandom {
+public:
+    void seed(int64_t s) { seed_.store((s ^ 0x5DEECE66DLL) & MASK, std::memory_order_relaxed); }
+    int next(int bits) {
+        int64_t oldS = seed_.load(std::memory_order_relaxed), nextS;
+        do { nextS = (oldS * 0x5DEECE66DLL + 0xBLL) & MASK; }
+        while (!seed_.compare_exchange_weak(oldS, nextS, std::memory_order_relaxed));
+        return (int)(nextS >> (48 - bits));
+    }
+    double nextDouble() { return (double)(((int64_t)next(26) << 27) + next(27)) * (1.0 / (double)(1LL << 53)); }
+private:
+    static constexpr int64_t MASK = (1LL << 48) - 1;
+    std::atomic<int64_t> seed_{0};
+};
+inline JavaRandom& downsampleRng() { static JavaRandom r; return r; }
+// Report an unrecoverable condition (where VarDictJava would die with an exception) and exit; safe from
+// worker threads, where a throw would reach std::terminate.
+[[noreturn]] inline void fatalError(const std::string& msg) {
+    std::fprintf(stderr, "vardictcpp: error: %s\n", msg.c_str());
+    std::fflush(stderr);
+    std::_Exit(1);
+}
+
 
 // String.split(regex): trailing empty strings dropped; a leading empty field is kept (a zero-width match at
 // the start never produces one). The default "\t" and other plain single characters skip the regex engine.

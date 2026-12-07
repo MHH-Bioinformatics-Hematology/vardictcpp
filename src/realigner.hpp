@@ -34,6 +34,8 @@ void realignlgdel(VariationData& vd, Reference& ref, const Config& cfg, const Re
 void realignlgins30(VariationData& vd, Reference& ref, const Config& cfg, const Region& region, int maxReadLength,
                     const std::vector<BamReader*>& bams);
 void adjSNV(VariationData& vd, Reference& ref);
+// -y only (StructuralVariantsProcessor.outputClipping): list the soft-clip consensuses left unused.
+void outputClipping(VariationData& vd, const Config& cfg);
 
 // Structural variants (discordant-pair deletions). filterSVStructures collapses svfdel/svrdel mate
 // clusters (VariationRealigner.filterSV) and must run before realignment; findDELdisc emits the <DEL>
