@@ -448,11 +448,13 @@ static int run(int argc, char** argv) {
                     Region rr; rr.chr = region.chr; rr.start = ms - 200; rr.end = me + 200; rr.gene = region.gene;
                     CigarParser(c, ref, bam).process(rr, vd, /*reloadMode=*/true);
                 };
-                realigndel(vd, ref, c, region, vd.maxReadLength, {&bam});
-                realignins(vd, ref, c, region, vd.maxReadLength);
-                realignlgdel(vd, ref, c, region, vd.maxReadLength, reload, {&bam});
-                realignlgins30(vd, ref, c, region, vd.maxReadLength, {&bam});
-                realignlgins(vd, ref, c, region, vd.maxReadLength, reload, {&bam});
+                if (c.performLocalRealignment) {   // VariationRealigner.java:87: -k 0 skips realignIndels()
+                    realigndel(vd, ref, c, region, vd.maxReadLength, {&bam});
+                    realignins(vd, ref, c, region, vd.maxReadLength);
+                    realignlgdel(vd, ref, c, region, vd.maxReadLength, reload, {&bam});
+                    realignlgins30(vd, ref, c, region, vd.maxReadLength, {&bam});
+                    realignlgins(vd, ref, c, region, vd.maxReadLength, reload, {&bam});
+                }
                 adjSNV(vd, ref);
                 vars.push_back(buildAmpVars(c, region, vd, ref));
             }
@@ -551,11 +553,13 @@ static int run(int argc, char** argv) {
             Region rr; rr.chr = region.chr; rr.start = ms - 200; rr.end = me + 200; rr.gene = region.gene;
             CigarParser(c, ref, b).process(rr, vd, /*reloadMode=*/true);
         };
-        realigndel(vd, ref, c, region, vd.maxReadLength, {&b});
-        realignins(vd, ref, c, region, vd.maxReadLength);
-        realignlgdel(vd, ref, c, region, vd.maxReadLength, reload, {&b});
-        realignlgins30(vd, ref, c, region, vd.maxReadLength, {&b});
-        realignlgins(vd, ref, c, region, vd.maxReadLength, reload, {&b});
+        if (c.performLocalRealignment) {   // VariationRealigner.java:87: -k 0 skips realignIndels()
+            realigndel(vd, ref, c, region, vd.maxReadLength, {&b});
+            realignins(vd, ref, c, region, vd.maxReadLength);
+            realignlgdel(vd, ref, c, region, vd.maxReadLength, reload, {&b});
+            realignlgins30(vd, ref, c, region, vd.maxReadLength, {&b});
+            realignlgins(vd, ref, c, region, vd.maxReadLength, reload, {&b});
+        }
         // StructuralVariantsProcessor.findAllSVs runs after realignment, before adjSNV. Ported paths,
         // in Java order: findINV (pair-assisted <INV>), findsv (split-read <INV>), findDELdisc (<DEL>).
         if (!c.disableSV) findDEL(vd, ref, c, region, vd.maxReadLength, reload);
@@ -583,11 +587,13 @@ static int run(int argc, char** argv) {
             CigarParser(c, ref, b1).process(rr, vd, /*reloadMode=*/true);
             CigarParser(c, ref, b2).process(rr, vd, /*reloadMode=*/true);
         };
-        realigndel(vd, ref, c, region, vd.maxReadLength, {&b1, &b2});
-        realignins(vd, ref, c, region, vd.maxReadLength);
-        realignlgdel(vd, ref, c, region, vd.maxReadLength, reload, {&b1, &b2});
-        realignlgins30(vd, ref, c, region, vd.maxReadLength, {&b1, &b2});
-        realignlgins(vd, ref, c, region, vd.maxReadLength, reload, {&b1, &b2});
+        if (c.performLocalRealignment) {   // VariationRealigner.java:87: -k 0 skips realignIndels()
+            realigndel(vd, ref, c, region, vd.maxReadLength, {&b1, &b2});
+            realignins(vd, ref, c, region, vd.maxReadLength);
+            realignlgdel(vd, ref, c, region, vd.maxReadLength, reload, {&b1, &b2});
+            realignlgins30(vd, ref, c, region, vd.maxReadLength, {&b1, &b2});
+            realignlgins(vd, ref, c, region, vd.maxReadLength, reload, {&b1, &b2});
+        }
         if (!c.disableSV) findDEL(vd, ref, c, region, vd.maxReadLength, reload);
         if (!c.disableSV) findINV(vd, ref, c, region, vd.maxReadLength, reload, {&b1, &b2});
         if (!c.disableSV) findsv(vd, ref, c, region, vd.maxReadLength);
