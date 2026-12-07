@@ -342,7 +342,10 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
         // ("Edit distance - indels is the # of mismatches"). Computed before modifyCigar.
         double nm = 0;
         bool haveNM = false;
-        if (uint8_t* aux = bam_aux_get(b, "NM")) {
+        // CigarParser.java:227-235: the STAR "nM" tag, when present, replaces NM.
+        uint8_t* nmAux = bam_aux_get(b, "nM");
+        if (!nmAux) nmAux = bam_aux_get(b, "NM");
+        if (uint8_t* aux = nmAux) {
             long insDelLen = 0;
             const uint32_t* nmcig = bam_get_cigar(b);
             for (uint32_t k = 0; k < c.n_cigar; ++k) {
