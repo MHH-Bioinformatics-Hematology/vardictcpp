@@ -606,7 +606,7 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                     }
 
                     int pos = rpos - qbases + 1;                  // leftmost covered position
-                    if (pos >= rlo && pos <= rhi && s.find('N') == std::string::npos) {
+                    if (pos >= rlo && pos <= rhi && (s.size() == 1 || s.find('N') == std::string::npos)) {   // size 1: ch1 != 'N' (skipped above)
                         double qavg = q / (qbases + qibases);
                         int tp = rpe < rlen - rpe ? rpe + 1 : rlen - rpe;
                         bool isIns = (!s.empty() && s[0] == '+');

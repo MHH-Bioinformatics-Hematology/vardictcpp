@@ -10,6 +10,7 @@
 #include "region.hpp"
 #include "reference.hpp"
 #include "variation.hpp"
+#include "posmap.hpp"
 
 namespace vardict {
 
@@ -56,12 +57,12 @@ struct VariationData {
     // are collected and std::sort'ed into a total order before use, so an unordered_map is byte-identical
     // and removes red-black-tree descents from the per-base counting hotpath. nonInsertionVariants
     // drives the emit order, so ToVarsBuilder sorts its keys ascending at the two output sites.
-    std::unordered_map<int, VarMap> nonInsertionVariants; // position -> allele -> Variation
-    std::unordered_map<int, VarMap> insertionVariants;    // position -> "+SEQ" -> Variation
-    std::unordered_map<int, int>    refCoverage;          // position -> total coverage
-    std::unordered_map<int, std::map<std::string,int>> mnp; // position -> MNV description -> count
-    std::unordered_map<int, std::map<std::string,int>> positionToInsertionCount; // pos -> "+SEQ" -> count
-    std::unordered_map<int, std::map<std::string,int>> positionToDeletionCount;  // pos -> "-N" -> count
+    PosMap<VarMap> nonInsertionVariants; // position -> allele -> Variation
+    PosMap<VarMap> insertionVariants;    // position -> "+SEQ" -> Variation
+    PosMap<int>    refCoverage;          // position -> total coverage
+    PosMap<std::map<std::string,int>> mnp; // position -> MNV description -> count
+    PosMap<std::map<std::string,int>> positionToInsertionCount; // pos -> "+SEQ" -> count
+    PosMap<std::map<std::string,int>> positionToDeletionCount;  // pos -> "-N" -> count
     std::map<int, Sclip> softClips5End;         // 5' soft-clip consensus per position
     std::map<int, Sclip> softClips3End;         // 3' soft-clip consensus per position
     // Structural-variant clusters (data/SVStructures.java): discordant read-pair clusters by orientation
