@@ -8,11 +8,18 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 # Portable optimisation by default: NO -march=native, so the binary runs on any CPU of the target
-# architecture and builds cleanly on x86-64 and on ARM / Apple Silicon (AArch64). The source contains
-# no architecture-specific SIMD intrinsics; the compiler auto-vectorises to each architecture's
-# baseline (SSE2 on x86-64, NEON on AArch64). This is also what distribution (e.g. Bioconda, which
+# architecture and builds cleanly on x86-64 and on ARM / Apple Silicon (AArch64). The only SIMD
+# intrinsics (src/simd.hpp) use each architecture's baseline set (SSE2 on x86-64, NEON on AArch64)
+# with a scalar fallback, so no -m flag is needed. This is also what distribution (e.g. Bioconda, which
 # forbids -march=native) requires. Any CFLAGS the build system injects (CMAKE_CXX_FLAGS) are preserved.
 set(CMAKE_CXX_FLAGS_RELEASE "-O2 -DNDEBUG")
+
+# No fused multiply-add contraction anywhere. Java (and R) round every multiply and add separately;
+# clang on AArch64 contracts a*b+c into FMA by default, which shifts values that are later rounded to
+# 4 decimals (e.g. HiFreq 0.1946 -> 0.1945 on upstream fixture 84 on Apple Silicon). The x86-64
+# baseline has no FMA, so the flag only matters on AArch64 (and -march=native builds). A
+# `#pragma GCC optimize` is not enough: clang ignores it.
+add_compile_options(-ffp-contract=off)
 
 # Some distribution compilers default to a newer x86-64 level (e.g. x86-64-v3 with AVX2), which would
 # bake AVX into the "portable" binary. Name the baseline explicitly on x86-64 unless the caller (or
