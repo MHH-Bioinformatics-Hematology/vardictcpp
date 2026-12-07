@@ -2,6 +2,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <algorithm>
 #include <cstdint>
 #include <htslib/faidx.h>
 
@@ -61,8 +62,7 @@ public:
     int seedUnique(const std::string& kmer) const {
         if (!seedBuilt_) buildSeed();
         const auto& m = ((int)kmer.size() == SEED_1) ? seed17_ : seed12_;
-        auto it = m.find(encodeKmer(kmer.data(), (int)kmer.size()));
-        return it == m.end() ? -1 : it->second;
+        return m.get(encodeKmer(kmer.data(), (int)kmer.size()));
     }
     // 3 bits/base (A,C,G,T -> 0..3, anything else incl. N -> 4); k <= 21 fits in 63 bits. SEED_1 and
     // SEED_2 are kept in separate maps, so their encodings never collide.
@@ -132,7 +132,50 @@ private:
     // Seed index is built lazily on first seedUnique() query and invalidated whenever the loaded window
     // changes. Most regions never hit the SV/large-indel realignment paths that consume it.
     mutable bool seedBuilt_ = false;
-    mutable std::unordered_map<uint64_t, int> seed17_, seed12_;  // encoded k-mer -> unique pos (>0) or 0 if repeated
+    // Open-addressing table: encoded k-mer -> unique pos (>0) or 0 if repeated. Rebuilt for every
+    // region that needs it, so it keeps its storage between builds (no per-entry allocation).
+    struct SeedMap {
+        std::vector<uint64_t> keys;
+        std::vector<int> vals;          // -1 = empty slot
+        size_t mask = 0, used = 0;
+        void reset(size_t expected) {
+            size_t n = 16;
+            while (n < expected * 2) n <<= 1;
+            if (n != vals.size()) { keys.assign(n, 0); vals.assign(n, -1); }
+            else std::fill(vals.begin(), vals.end(), -1);
+            mask = n - 1; used = 0;
+        }
+        static size_t h(uint64_t k) { return (size_t)((k * 0x9E3779B97F4A7C15ULL) >> 32); }
+        // emplace(key, pos); if the key is already present, mark it repeated (0).
+        void put(uint64_t k, int pos) {
+            if (vals.empty()) reset(16);
+            if ((used + 1) * 2 > vals.size()) grow();
+            size_t i = h(k) & mask;
+            while (vals[i] != -1) {
+                if (keys[i] == k) { vals[i] = 0; return; }
+                i = (i + 1) & mask;
+            }
+            keys[i] = k; vals[i] = pos; ++used;
+        }
+        int get(uint64_t k) const {
+            if (vals.empty()) return -1;
+            size_t i = h(k) & mask;
+            while (vals[i] != -1) {
+                if (keys[i] == k) return vals[i];
+                i = (i + 1) & mask;
+            }
+            return -1;
+        }
+        void grow() {
+            std::vector<uint64_t> ok; std::vector<int> ov;
+            ok.swap(keys); ov.swap(vals);
+            size_t n = ov.size() * 2;
+            keys.assign(n, 0); vals.assign(n, -1); mask = n - 1; used = 0;
+            for (size_t j = 0; j < ov.size(); ++j) if (ov[j] != -1) put(ok[j], ov[j]);
+        }
+        void clear() { vals.clear(); keys.clear(); used = 0; mask = 0; }
+    };
+    mutable SeedMap seed17_, seed12_;
 };
 
 } // namespace vardict
