@@ -295,6 +295,7 @@ static int run(int argc, char** argv) {
     if (has("z")) c.zeroBased = 1 == (optArgGiven["z"] ? ival("z", 1) : 1);
     c.performLocalRealignment = !has("k") || 1 == (optArgGiven["k"] ? ival("k", 1) : 1);
     c.doPileup = has("p");
+    if (c.doPileup) { c.freq = -1; c.minReads = 0; }   // CmdParser.java:134-138
     c.removeDuplicates = has("t");
     c.printHeader = has("h");
     c.chimeric = has("chimeric");
