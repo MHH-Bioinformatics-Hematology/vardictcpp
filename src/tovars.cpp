@@ -655,9 +655,9 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
             var.endPosition = position;
             var.totalPosCoverage = finalTotalCov;
             var.varsCount = v.varsCount;
-            var.varFwd = v.varsCountOnForward;
-            var.varRev = v.varsCountOnReverse;
-            var.refFwd = refFwdOut; var.refRev = refRevOut;
+            var.varFwd = std::max(0, v.varsCountOnForward);
+            var.varRev = std::max(0, v.varsCountOnReverse);
+            var.refFwd = std::max(0, refFwdOut); var.refRev = std::max(0, refRevOut);  // adjustVariantCounts (ToVarsBuilder.java:496-516)
             var.frequency = af;
             var.pmean = v.varsCount ? v.meanPosition / v.varsCount : 0;
             var.qmean = v.varsCount ? v.meanQuality / v.varsCount : 0;
@@ -919,8 +919,8 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
                 Variant var;
                 var.startPosition = position; var.endPosition = position;
                 var.totalPosCoverage = finalTotalCov; var.varsCount = v.varsCount;
-                var.varFwd = v.varsCountOnForward; var.varRev = v.varsCountOnReverse;
-                var.refFwd = refFwdOut; var.refRev = refRevOut;
+                var.varFwd = std::max(0, v.varsCountOnForward); var.varRev = std::max(0, v.varsCountOnReverse);
+                var.refFwd = std::max(0, refFwdOut); var.refRev = std::max(0, refRevOut);  // adjustVariantCounts (ToVarsBuilder.java:496-516)
                 var.frequency = af;
                 // ToVarsBuilder.createInsertion: extraFrequency = extracnt / ttcov (same denominator as
                 // frequency). realignins accumulates extracnt into the insertion Variation via adjCnt;
@@ -1264,9 +1264,9 @@ std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region
             var.endPosition = position;
             var.totalPosCoverage = finalTotalCov;
             var.varsCount = v.varsCount;
-            var.varFwd = v.varsCountOnForward;
-            var.varRev = v.varsCountOnReverse;
-            var.refFwd = refFwdOut; var.refRev = refRevOut;
+            var.varFwd = std::max(0, v.varsCountOnForward);
+            var.varRev = std::max(0, v.varsCountOnReverse);
+            var.refFwd = std::max(0, refFwdOut); var.refRev = std::max(0, refRevOut);  // adjustVariantCounts (ToVarsBuilder.java:496-516)
             var.frequency = af;
             var.pmean = v.varsCount ? v.meanPosition / v.varsCount : 0;
             var.qmean = v.varsCount ? v.meanQuality / v.varsCount : 0;
@@ -1471,8 +1471,8 @@ std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region
                 Variant var;
                 var.startPosition = position; var.endPosition = position;
                 var.totalPosCoverage = finalTotalCov; var.varsCount = v.varsCount;
-                var.varFwd = v.varsCountOnForward; var.varRev = v.varsCountOnReverse;
-                var.refFwd = refFwdOut; var.refRev = refRevOut;
+                var.varFwd = std::max(0, v.varsCountOnForward); var.varRev = std::max(0, v.varsCountOnReverse);
+                var.refFwd = std::max(0, refFwdOut); var.refRev = std::max(0, refRevOut);  // adjustVariantCounts (ToVarsBuilder.java:496-516)
                 var.frequency = af;
                 // ToVarsBuilder.createInsertion sets extraFrequency = extracnt / insCov (same denominator
                 // as frequency). The somatic insertion loop previously used raw totalCov and omitted
