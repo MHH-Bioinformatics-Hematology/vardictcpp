@@ -330,12 +330,16 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
 
     while (sam_itr_next(fp, it, b) >= 0) {
         const bam1_core_t& c = b->core;
-        if (c.flag & BAM_FUNMAP) continue;
+        // SamView.read (-F filter, Java SamView.java:31) then RecordPreprocessor.preprocessRecord
+        // (117-124): -Q drops low-MAPQ reads, secondary reads are dropped unless -F is the string "0".
+        // Note: -O is NOT a read filter in Java (only Variant.isGoodVar uses it).
         if (cfg_.samFilterFlag != 0 && (c.flag & cfg_.samFilterFlag)) continue;
-        if ((double)c.qual < cfg_.mapqMin) continue;
+        if (cfg_.hasMappingQuality && (int)c.qual < cfg_.mappingQuality) continue;   // -Q (RecordPreprocessor.java:117)
+        if ((c.flag & BAM_FSECONDARY) && !cfg_.samFilterIsZeroStr) continue;
+        if (c.flag & BAM_FUNMAP) continue;
         if (c.n_cigar == 0 || c.l_qseq == 0) continue;
-        // Ignore supplementary alignments (they would skew coverage), as VarDict does.
-        if (c.flag & BAM_FSUPPLEMENTARY) continue;
+        // CigarParser.java:319: supplementary alignments are ignored unless -F is the string "0".
+        if ((c.flag & BAM_FSUPPLEMENTARY) && !cfg_.samFilterIsZeroStr) continue;
         bool reverse = (c.flag & BAM_FREVERSE) != 0;
         int mapq = c.qual;
 
@@ -344,7 +348,10 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
         // ("Edit distance - indels is the # of mismatches"). Computed before modifyCigar.
         double nm = 0;
         bool haveNM = false;
-        if (uint8_t* aux = bam_aux_get(b, "NM")) {
+        // CigarParser.java:227-235: the STAR "nM" tag, when present, replaces NM.
+        uint8_t* nmAux = bam_aux_get(b, "nM");
+        if (!nmAux) nmAux = bam_aux_get(b, "NM");
+        if (uint8_t* aux = nmAux) {
             long insDelLen = 0;
             const uint32_t* nmcig = bam_get_cigar(b);
             for (uint32_t k = 0; k < c.n_cigar; ++k) {
@@ -435,17 +442,31 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
             int tail = (cigv.back().second == 'S') ? cigv.back().first : 0;
             if (lead >= 10 && lead <= 99 && tail >= 10) continue;
         }
+        // -M: CigarParser.java:309 drops a read whose matched+inserted length (post-modifyCigar) is below minmatch.
+        if (cfg_.minMatch != 0) {
+            int mi = 0;
+            for (auto& e : cigv) if (e.second == 'M' || e.second == 'I') mi += e.first;
+            if (mi < cfg_.minMatch) continue;
+        }
         // maxReadLength is updated AFTER modifyCigar (CigarParser l.307-309: getSoftClippedLength of
         // the MODIFIED cigar), so the CigarModifier chimeric-clip check for THIS read sees only the
         // PREVIOUS reads' max -- a read cannot use its own length to justify dropping its own soft
         // clip via the `abs(pos - seed) < 2*maxReadLength` gate. Value = M+I+S of the modified cigar.
+        int solen = 0;   // totalLengthIncludingSoftClipped
         {
-            int solen = 0;
             for (auto& e : cigv)
                 if (e.second=='M'||e.second=='I'||e.second=='S'||e.second=='='||e.second=='X') solen += e.first;
             if (solen > out.maxReadLength) out.maxReadLength = solen;
         }
         const int readStart = rpos;  // CigarModifier-adjusted read alignment start (Java's `position`)
+        // CRISPR mode: skip reads that do not overlap the cutting site by >= -j bp on both sides
+        // (CigarParser.skipSitesOutRegionOfInterest, java:322-323, 646-659).
+        if (cfg_.crisprCuttingSite != 0 && cfg_.crisprFilteringBp != 0) {
+            int rlen3 = 0;
+            for (auto& e : cigv) if (e.second=='M'||e.second=='D'||e.second=='='||e.second=='X') rlen3 += e.first;
+            if (!(cfg_.crisprCuttingSite - readStart > cfg_.crisprFilteringBp &&
+                  readStart + rlen3 - cfg_.crisprCuttingSite > cfg_.crisprFilteringBp)) continue;
+        }
 
         // Structural-variant discordant-pair collection (CigarParser dispatch at 323-329): skip
         // paired reads whose mate is unmapped (potential insertion, not ported); otherwise, for
@@ -462,6 +483,7 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
 
 
         int qpos = 0;           // 0-based query offset (includes soft-clip)
+
 
         // VarDict read-position convention: position within the aligned read (M+I only, excluding
         // soft-clip), folded to the distance from the nearest read end. Precompute the aligned length.
@@ -499,13 +521,40 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                 for (int osi = 0; osi < r.offset; osi++) {
                     r.quals.push_back(bqual[readPos + osi]);
                     int cp = refPos + osi;
-                    if (cp >= rlo && cp <= rhi) out.refCoverage[cp]++;
+                    out.refCoverage[cp]++;
                 }
             }
             return r;
         };
 
+        // -u / -UN (CigarParser.skipOverlappingReads, java 1887-1920): when mates overlap, stop counting this
+        // read at the first reference position the mate already covers. `rpos` is Java's `start`,
+        // `readStart` its `position`; the reference length is the record's ORIGINAL cigar.
+        const bool pairedSameChr = (c.flag & BAM_FPAIRED) && c.mtid == c.tid;
+        int origRefLen = 0;
+        if (cfg_.uniqueModeAlignment || cfg_.uniqueModeSecondInPair) {
+            const uint32_t* oc = bam_get_cigar(b);
+            for (uint32_t kk = 0; kk < c.n_cigar; ++kk) {
+                int o = bam_cigar_op(oc[kk]);
+                if (o == BAM_CMATCH || o == BAM_CDEL || o == BAM_CREF_SKIP || o == BAM_CEQUAL || o == BAM_CDIFF)
+                    origRefLen += (int)bam_cigar_oplen(oc[kk]);
+            }
+        }
+        const int mateAlignmentStart = c.mpos + 1;
+        auto skipOverlappingReads = [&]() {
+            if (cfg_.uniqueModeAlignment && pairedSameChr && !reverse && rpos >= mateAlignmentStart) return true;
+            if (cfg_.uniqueModeSecondInPair && (c.flag & BAM_FREAD2) && pairedSameChr) {
+                if (readStart >= mateAlignmentStart) {
+                    if (rpos >= mateAlignmentStart && rpos <= mateAlignmentStart + origRefLen - 1) return true;
+                } else if (rpos >= mateAlignmentStart && mateAlignmentStart <= c.pos + origRefLen) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
         for (uint32_t k = 0; k < cigv.size(); ++k) {
+            if ((cfg_.uniqueModeAlignment || cfg_.uniqueModeSecondInPair) && skipOverlappingReads()) break;
             char op = cigv[k].second;
             int len = cigv[k].first;
             switch (op) {
@@ -522,13 +571,19 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                 int moffset = 0;    // findOffset carry into the next M segment
                 int i = carryOffset;
                 while (i < len) {
+                    // -T: isTrimAtOptTBases (CigarParser.java:636-644): skip counting past T bases from the read end.
+                    const bool trim = cfg_.trimBasesAfter != 0 &&
+                        (!reverse ? qpos > cfg_.trimBasesAfter : solen - qpos > cfg_.trimBasesAfter);
                     char ch1 = bseq[qpos];
-                    if (ch1 == 'N') { rpos++; qpos++; rpe++; i++; continue; }
+                    if (ch1 == 'N') {
+                        if (cfg_.includeNInTotalDepth) out.refCoverage[rpos]++;   // -K (CigarParser.java:397)
+                        rpos++; qpos++; rpe++; i++; continue;
+                    }
                     // Fast path for the overwhelmingly common base: it equals the reference and is not within
                     // vext of the end of the segment, so neither the MNV-growth loop nor the
                     // indel-bridging (closerGood) branch below can fire. The generic code below would build
                     // the single-base allele, find it, and count one base; do exactly that directly.
-                    if (ref_.has(rpos) && ref_.at(rpos) == ch1 &&
+                    if (!trim && ref_.has(rpos) && ref_.at(rpos) == ch1 &&
                         (!cfg_.performLocalRealignment || (len - i) > cfg_.vext)) {
                         if (rpos >= rlo && rpos <= rhi) {
                             const double qf = bqual[qpos];
@@ -637,7 +692,7 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                     }
 
                     int pos = rpos - qbases + 1;                  // leftmost covered position
-                    if (pos >= rlo && pos <= rhi && (s.size() == 1 || s.find('N') == std::string::npos)) {   // size 1: ch1 != 'N' (skipped above)
+                    if (!trim && pos >= rlo && pos <= rhi && (s.size() == 1 || s.find('N') == std::string::npos)) {   // size 1: ch1 != 'N'
                         double qavg = q / (qbases + qibases);
                         int tp = rpe < rlen - rpe ? rpe + 1 : rlen - rpe;
                         bool isIns = (!s.empty() && s[0] == '+');
@@ -660,19 +715,23 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                         int shift = (isIns && s.find('&') != std::string::npos) ? 1 : 0;
                         for (int qi = 1; qi <= qbases - shift; ++qi) {
                             int cp = rpos - qi + 1;
-                            if (cp >= rlo && cp <= rhi) out.refCoverage[cp]++;
+                            out.refCoverage[cp]++;
                         }
                         if (startWithDeletion) {
                             out.positionToDeletionCount[pos][s]++;
                             for (int qi = 1; qi < ddlen; qi++) {
                                 int cp = rpos + qi;
-                                if (cp >= rlo && cp <= rhi) out.refCoverage[cp]++;
+                                out.refCoverage[cp]++;
                             }
                         }
                     }
                     if (startWithDeletion) rpos += ddlen;
                     rpos++; qpos++; rpe++;                        // advance past the current base (M: ref+read)
                     i++;
+                    if ((cfg_.uniqueModeAlignment || cfg_.uniqueModeSecondInPair) && skipOverlappingReads()) {
+                        k = (uint32_t)cigv.size();                // Java: break processCigar
+                        break;
+                    }
                 }
                 carryOffset = 0;
                 if (moffset != 0) { carryOffset = moffset; qpos += moffset; rpos += moffset; rpe += moffset; }
@@ -685,6 +744,12 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
             }
             case 'I': {
                 carryOffset = 0;  // CigarParser resets offset before processing an insertion
+                // skipIndelNextToIntron (CigarParser.java:915, 1676): insertions adjacent to an intron are
+                // ignored; only the including-soft-clip read cursor advances (Java 916-919).
+                if ((k + 1 < cigv.size() && cigv[k + 1].second == 'N') || (k > 0 && cigv[k - 1].second == 'N')) {
+                    qpos += len;
+                    break;
+                }
                 int p = rpos - 1; // insertion anchored to preceding reference base (VarDict convention)
                 std::string ins;
                 double qsum = 0;
@@ -742,7 +807,7 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                         for (int osi = 0; osi < offset; osi++) {
                             qsum += bqual[mbeg + osi]; qcount++;
                             int cp = rpos + osi;
-                            if (cp >= rlo && cp <= rhi) out.refCoverage[cp]++;
+                            out.refCoverage[cp]++;
                         }
                     }
                 }
@@ -750,10 +815,17 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                 if (offset > 0) desc += "&" + ssx;
                 // adjInsPos only for pure-ATGC insertion descriptors (BEGIN_ATGC_END); complex
                 // "#/^/&" descriptors keep the anchor at rpos-1.
-                if (desc.find_first_not_of("ACGT") == std::string::npos && !desc.empty())
-                    adjInsPos(p, desc, ref_);          // left-normalize insertion anchor in repeats
+                const int origAnchor = p;
+                int insShift = 0;                      // start - 1 - insertionPosition
+                if (p >= rlo && p <= rhi && desc.find('N') == std::string::npos &&
+                    desc.find_first_not_of("ACGT") == std::string::npos && !desc.empty()) {
+                    int ap = p; std::string adesc = desc;
+                    adjInsPos(ap, adesc, ref_);        // left-normalize insertion anchor in repeats
+                    // CigarParser.java:1017-1025: keep the shifted anchor only if the read index stays > 0
+                    if (qpos - 1 - (origAnchor - ap) > 0) { p = ap; desc = adesc; insShift = origAnchor - ap; }
+                }
                 std::string sig = "+" + desc;
-                if (p >= rlo && p <= rhi && desc.find('N') == std::string::npos) {
+                if (origAnchor >= rlo && origAnchor <= rhi && desc.find('N') == std::string::npos) {
                     int tp = foldPos(rpe);
                     // mean quality over the inserted segment plus any folded/appended bases (Java tmpq)
                     double tmpq = qsum / (qcount ? qcount : 1);
@@ -779,13 +851,15 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                     // read's own alignment start (Java processInsertion: `insertionPosition > position`),
                     // NOT the region start -- otherwise an insertion at the first position of a region
                     // wrongly keeps the anchor ref count (leaving a residual RefFwd/RefRev read).
-                    if (p > readStart && ref_.has(p) && bseq[qpos - 1] == ref_.at(p)) {
+                    // Java 1075-1084: the read index is shifted together with the (adjusted) anchor.
+                    const int insIdx = qpos - 1 - insShift;
+                    if (p > readStart && insIdx >= 0 && ref_.has(p) && bseq[insIdx] == ref_.at(p)) {
                         auto pit = out.nonInsertionVariants.find(p);
                         if (pit != out.nonInsertionVariants.end()) {
-                            auto vit = pit->second.find(std::string(1, bseq[qpos - 1]));
+                            auto vit = pit->second.find(std::string(1, bseq[insIdx]));
                             if (vit != pit->second.end()) {
                                 Variation& tv = vit->second;
-                                double bq = bqual[qpos - 1];
+                                double bq = bqual[insIdx];
                                 tv.varsCount--;
                                 tv.decDir(reverse);
                                 tv.meanPosition -= tp;
@@ -944,7 +1018,15 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
             case 'N':
                 // Intron: record the splice junction (CigarParser.processNotMatched). isGoodVar rejects
                 // a Deletion whose coordinates equal a splice junction (it is an intron, not a deletion).
-                out.splice.insert(std::to_string(rpos - 1) + "-" + std::to_string(rpos + len - 1));
+                {
+                    std::string key = std::to_string(rpos - 1) + "-" + std::to_string(rpos + len - 1);
+                    if (cfg_.outputSplicing && !reloadMode) {  // CigarParser.java:1304-1309 spliceCount++
+                        auto it = out.spliceCount.find(key);
+                        if (it == out.spliceCount.end()) { out.spliceOrder.push_back(key); out.spliceCount.emplace(key, 1); }
+                        else ++it->second;
+                    }
+                    out.splice.insert(std::move(key));
+                }
                 rpos += len;
                 break;
             case 'S': {

@@ -12,6 +12,7 @@ struct Config {
     std::string ref;          // -G  reference fasta (indexed)
     std::string sample;       // -N  (in somatic mode: tumor|normal sample names)
     std::string sample2;      // -N  normal sample name (part after '|')
+    std::string sampleOut;    // GlobalReadOnlyScope.sample: what column 1 of the TSV prints
     std::string bed;          // positional BED file (optional)
     std::string region;       // -R  chr:start-end (optional)
 
@@ -36,12 +37,24 @@ struct Config {
     int vext = 2;             // -X  extension for MNV/complex-variant growth
     int mismatch = 8;         // -m  skip a read whose (NM - indel length) exceeds this (default 8)
     int indelsize = 50;       // -I  indel size / large-indel breakpoint search window
-    int minMatch = 0;         // -M
+    int minMatch = 0;         // -M  (conf.minmatch)
     int SVMINLEN = 1000;      // -L  minimum SV length to spell as <DUP>/<INV>/<DEL>
     int INSSIZE = 300;        // -w  expected insert size (SV discordant-pair threshold)
     int INSSTD = 100;         // -W  insert-size standard deviation
     int INSSTDAMT = 4;        // -A  number of insert-size SDs for the SV threshold
-    bool disableSV = false;   // --nosv
+    bool disableSV = false;   // -U / --nosv
+    bool deleteDuplicateVariants = false; // --deldupvar
+    int referenceExtension = 1200; // -Y
+    int trimBasesAfter = 0;   // -T
+    bool includeNInTotalDepth = false; // -K
+    std::string delimiter = "\t"; // -d  (a Java regex, as String.split)
+    bool uniqueModeAlignment = false;    // -u
+    bool uniqueModeSecondInPair = false; // -UN
+    bool moveIndelsTo3 = false; // -3
+    bool debug = false;       // -D / --debug: append the DEBUG column
+    bool printerErr = false;  // -DP ERR: variant rows go to stderr (header stays on stdout)
+    bool hasMappingQuality = false;
+    int mappingQuality = 0;   // -Q  skip reads with MAPQ below this (RecordPreprocessor)
     static constexpr int EXTENSION = 5000;
     static constexpr int SVMAXLEN = 150000;
     static constexpr int SVFLANK = 50;
@@ -51,7 +64,11 @@ struct Config {
     static constexpr double DISCPAIRQUAL = 35; // Configuration.DISCPAIRQUAL
     int numberNucleotideToExtend = 0; // -x
     int samFilterFlag = 0x504; // -F
+    bool samFilterIsZeroStr = false;      // -F given as the literal string "0" (Java samfilter.equals("0"))
     bool performLocalRealignment = true; // -k (CigarModifier + realignment)
+    bool outputSplicing = false; // -i
+    int crisprCuttingSite = 0;   // -J
+    int crisprFilteringBp = 0;   // -j
     bool chimeric = false;    // --chimeric
     static constexpr int LOWQUAL = 10;
     bool doPileup = false;    // -p

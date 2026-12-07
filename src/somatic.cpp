@@ -199,6 +199,8 @@ static std::string combineAnalysis(const Config& cfg, const CombineFn& combine,
 
 // --fisher mode flag (set from cfg.fisher in appendSomaticRegion; constant across threads).
 static bool g_somaticFisher = false;
+static bool g_somaticDebug = false;
+static bool g_somaticR = false; // --vcf: strand-bias Fisher as computed by testsomatic.R (R's fisher.test)
 
 // Fisher-mode numeric formatting, matching getRoundedValueToPrint: pre-round to N dp (roundHalfEven),
 // then integral -> "%.0f" else "%.*f" with trailing zeros stripped.
@@ -214,7 +216,7 @@ static std::string getRndFs(int d, double v) {
 // The 20-field fisher per-sample block: the 18 base fields (getRoundedValueToPrint formatting) plus the
 // strand-bias Fisher p-value + odds-ratio (SomaticOutputVariant.create_somatic_variant_61columns).
 static std::string blockFisher(const Variant* v) {
-    FisherExact fisher(v ? v->refFwd : 0, v ? v->refRev : 0, v ? v->varFwd : 0, v ? v->varRev : 0);
+    FisherExact fisher(v ? v->refFwd : 0, v ? v->refRev : 0, v ? v->varFwd : 0, v ? v->varRev : 0, g_somaticR);
     std::string pv  = getRndFs(5, fisher.getPValue());
     std::string orr = fisher.getOddRatio();
     if (!v) return std::string("0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t") + pv + "\t" + orr;
@@ -291,10 +293,11 @@ static void printSomatic(std::string& out, const std::string& sample, const Regi
         int tvar = tumor ? tumor->varsCount : 0,  ttot = tumor  ? tumor->totalPosCoverage  : 0;
         int nvar = normal ? normal->varsCount : 0, ntot = normal ? normal->totalPosCoverage : 0;
         int tref = std::max(0, ttot - tvar), rref = std::max(0, ntot - nvar);
-        FisherExact cf(tvar, tref, nvar, rref);
+        FisherExact cf(tvar, tref, nvar, rref, g_somaticR);
         double pl = cf.getPValueLess(), pg = cf.getPValueGreater();
         out += "\t"; out += getRndFs(5, pl < pg ? pl : pg); out += "\t"; out += cf.getOddRatio();
     }
+    if (g_somaticDebug) { out += "\t"; out += begin->debug; }   // SomaticOutputVariant: DEBUG = beginVariant.DEBUG
     out += "\n";
 }
 
@@ -465,10 +468,12 @@ void appendSomaticRegion(std::string& out, const Config& cfg, const Region& regi
                          const std::vector<SomaticPosition>& normal,
                          const CombineFn& combine) {
     g_somaticFisher = cfg.fisher;
-    // Column 1 is the tumor name only: VarDictLauncher.getSampleNamesSomatic splits -N "T|N" and
-    // SomaticOutputVariant prints GlobalReadOnlyScope.sample (= split[0]); the normal name is used
+    g_somaticDebug = cfg.debug;
+    g_somaticR = cfg.vcf;
+    // Column 1 is GlobalReadOnlyScope.sample as VarDictLauncher derives it: the tumor name for -R
+    // (getSampleNamesSomatic splits -N "T|N"), the whole -N string for a BED; the normal name is used
     // only by var2vcf_paired (cfg.sample2).
-    const std::string& sample = cfg.sample;
+    const std::string& sample = cfg.sampleOut;
 
     std::map<int, const SomaticPosition*> m1, m2;
     for (const SomaticPosition& sp : tumor) m1[sp.position] = &sp;

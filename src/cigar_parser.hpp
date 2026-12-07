@@ -87,6 +87,8 @@ struct VariationData {
     // pointers stay valid because the svf*/svr* vectors are not mutated after filterSVStructures). findsv
     // consults SOFTP2SV[p][0].used to skip a soft clip already claimed by a discordant SV cluster.
     std::map<int, std::vector<Sclip*>> SOFTP2SV;
+    std::unordered_map<std::string,int> spliceCount; // -i: intron -> read count (CigarParser.spliceCount)
+    std::vector<std::string> spliceOrder;       // -i: intron keys in first-insertion order
     std::set<std::string> splice;               // intron junctions "start-end" from N CIGAR ops
     int  maxReadLength = 0;
     int  chrLen = 0;            // length of the region's contig (for breakpoint bounds)
