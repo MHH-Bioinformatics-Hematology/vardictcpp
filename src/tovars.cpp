@@ -1327,7 +1327,8 @@ std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region
                                   allele.find('#') != std::string::npos ||
                                   allele.find('^') != std::string::npos;
                 char anchor = ref.has(position - 1) ? ref.at(position - 1) : refBase;
-                var.startPosition = position - 1;
+                // ToVarsBuilder: only a simple deletion shifts startPosition-- (complex "&/#/^" skips the block).
+                var.startPosition = complexDel ? position : position - 1;
                 var.endPosition = position + dl - 1;
                 if (dl >= cfg.SVMINLEN) {
                     var.varallele = "<DEL>";
@@ -1344,6 +1345,10 @@ std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region
                           ampMatch = (c == 'A' || c == 'T' || c == 'G' || c == 'C');
                       } }
                     if (ampMatch) {
+                        // AMP_ATGC: endPosition += extra.length (ToVarsBuilder.java:765-777)
+                        { size_t a = allele.find('&'); int extraLen = 0;
+                          for (size_t z = a + 1; z < allele.size(); ++z) { char c = allele[z]; if (c=='A'||c=='T'||c=='G'||c=='C') extraLen++; else break; }
+                          var.endPosition += extraLen; }
                         int tpc = var.totalPosCoverage;
                         auto cprev = vd.refCoverage.find(var.startPosition - 1);
                         if (cprev != vd.refCoverage.end()) tpc = cprev->second;
