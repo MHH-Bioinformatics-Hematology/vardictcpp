@@ -43,6 +43,7 @@ struct Config {
     int INSSTD = 100;         // -W  insert-size standard deviation
     int INSSTDAMT = 4;        // -A  number of insert-size SDs for the SV threshold
     bool disableSV = false;   // -U / --nosv
+    bool chromosomeNameIsNumber = false; // -C: strip a leading "chr" for chrLengths/noPassingReads lookups
     bool deleteDuplicateVariants = false; // --deldupvar
     int referenceExtension = 1200; // -Y
     int trimBasesAfter = 0;   // -T

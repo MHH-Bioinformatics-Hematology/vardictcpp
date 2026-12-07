@@ -307,6 +307,12 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
     if (tid < 0) { return true; }
 
     out.chrLen = hdr->target_len[tid];
+    if (cfg_.chromosomeNameIsNumber) {
+        // -C: Java looks the lengths up under the "chr"-stripped name (RecordPreprocessor.getChrName);
+        // an absent name is a null Integer (-1 here).
+        int t2 = bam_name2id(hdr, chrNameFor(true, region.chr).c_str());
+        out.chrLen = t2 >= 0 ? (int)hdr->target_len[t2] : -1;
+    }
     // Dense per-position index over the region and the read overhang: the counting loop then finds a
     // position's entry with one array load. First call on this VariationData only (reload passes reuse it).
     if (out.nonInsertionVariants.empty() && out.refCoverage.empty()) {
@@ -1070,7 +1076,13 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                 if (isFivePrime) {
                     int st = rpos;   // aligned start (VarDict 'start' == position)
                     int el = len;    // remaining soft-clip length
-                    while (el - 1 >= 0 && st - 1 > 0 && ref_.has(st - 1) &&
+                    // CigarParser.java:1172: `start - 1 <= chrLengths.get(chrName)`; a null (name absent
+                    // from the BAM header, only possible with -C) is an NPE there.
+                    if (out.chrLen < 0 && el - 1 >= 0 && st - 1 > 0)
+                        fatalError("option -C: contig '" + chrNameFor(true, region.chr) + "' (region " + region.chr
+                                   + " without 'chr') is not in the BAM header; VarDictJava throws a NullPointerException here"
+                                   " (CigarParser.java:1172)");
+                    while (el - 1 >= 0 && st - 1 > 0 && st - 1 <= out.chrLen && ref_.has(st - 1) &&
                            bseq[el - 1] == ref_.at(st - 1) && bqual[el - 1] > 10) {
                         Variation& v = out.nonInsertionVariants[st - 1].base(ref_.at(st - 1));
                         addCnt(v, reverse, el, bqual[el - 1], mapq, nm, cfg_.goodq);

@@ -197,7 +197,7 @@ static int findbp(const std::string& sequence, int startPosition, Reference& ref
                   int chrLen, int indelsize) {
     const int maxmm = 3;
     int bp = 0, score = 0;
-    int idx = chrLen;
+    int idx = chrLen < 0 ? 0 : chrLen;   // containsKey ? get : 0 (VariationRealigner.java:2348)
     for (int n = 0; n < indelsize; ++n) {
         int mm = 0, i = 0;
         std::set<char> m;
@@ -602,6 +602,7 @@ static std::string realignOneIns(VariationData& vd, Reference& ref, const Config
         int wustart = position - 150 > 1 ? position - 150 : 1;
         std::string wupseq = joinRef(ref, wustart, position) + tn;
         int sanend = position + (int)vn.size() + 100;
+        if (vd.chrLen >= 0 && vd.chrLen < sanend) sanend = vd.chrLen;   // VariationRealigner.java:728
         std::string sanpseq;
         int mm3anchor;
         if (!ins3.empty()) {
@@ -745,14 +746,16 @@ void realignins(VariationData& vd, Reference& ref, const Config& cfg, const Regi
 // already contains the exact "<e-s>D" deletion are skipped (they support the deletion). rlen is the
 // aligned length (M+D only, CigarParser.getAlignedLength); re = alignmentStart + rlen. A "passing"
 // read has re > e+2 && rs < s-2. Java's `midcnt` term (midcnt+1>0) is always true, so it is omitted.
-static bool noPassingReads(const std::vector<BamReader*>& bams, const std::string& chr, int s, int e) {
+static bool noPassingReads(const std::vector<BamReader*>& bams, const std::string& chr, bool exactName, int s, int e) {
     int cnt = 0;
     std::string dlenqr = std::to_string(e - s) + "D";
     for (BamReader* br : bams) {
         if (!br) continue;
         bam_hdr_t* hdr = br->hdr();
         int tid = bam_name2id(hdr, chr.c_str());
-        if (tid < 0) {
+        // -C: SamView queries the stripped name verbatim; an unknown contig yields no reads (htsjdk
+        // empty iterator), so no prefix toggling there.
+        if (tid < 0 && !exactName) {
             std::string alt = (chr.rfind("chr", 0) == 0) ? chr.substr(3) : "chr" + chr;
             tid = bam_name2id(hdr, alt.c_str());
         }
@@ -846,7 +849,7 @@ static void realignOneDel(VariationData& vd, Reference& ref, const Config& cfg, 
         int wustart = p - 200 > 1 ? p - 200 : 1;
         std::string wupseq = joinRef(ref, wustart, p - 1) + extra;
         if (!inv3.empty()) wupseq = inv3;                     // inversion 3' flank
-        int sanend = p + 200;
+        int sanend = (vd.chrLen >= 0 && p + 200 > vd.chrLen) ? vd.chrLen : p + 200;   // java:460
         std::string sanpseq = extra + joinRef(ref, p + dellen + (int)extra.size() - (int)extrains.size(), sanend);
         if (!inv5.empty()) sanpseq = inv5;                    // inversion 5' flank
         MismatchResult r3 = findMM3(vd, ref, p, sanpseq);
@@ -911,7 +914,7 @@ static void realignOneDel(VariationData& vd, Reference& ref, const Config& cfg, 
         if (!bams.empty() && pe - p >= 5 && pe - p < maxReadLength - 10 && ref.has(p)) {
             Variation* h = getVariationMaybe(NIV, p, ref.at(p));
             if (h && h->varsCount != 0
-                && noPassingReads(bams, region.chr, p, pe)
+                && noPassingReads(bams, chrNameFor(cfg.chromosomeNameIsNumber, region.chr), cfg.chromosomeNameIsNumber, p, pe)
                 && vref.varsCount > 2.0 * h->varsCount * (1 - (pe - p) / (double)maxReadLength)) {
                 adjCnt(vref, *h, h);
             }
@@ -1330,7 +1333,7 @@ void realignlgins30(VariationData& vd, Reference& ref, const Config& cfg, const 
                 // gated on the 5'/3' breakpoint span (p3-p5), not the ref-extended insertion length.
                 if (!bams.empty() && p3 - p5 >= 5 && p3 - p5 < maxReadLength - 10
                         && mvref != nullptr && mvref->varsCount != 0
-                        && noPassingReads(bams, region.chr, p5, p3)
+                        && noPassingReads(bams, chrNameFor(cfg.chromosomeNameIsNumber, region.chr), cfg.chromosomeNameIsNumber, p5, p3)
                         && vref.varsCount > 2 * mvref->varsCount) {
                     adjCnt(vref, *mvref, mvref);
                 }
@@ -1372,6 +1375,9 @@ static BaseInsertion findbi(const std::string& seq, int position, Reference& ref
     int score = 0, bi = 0, bi2 = 0;
     std::string ins;
     for (int n = 6; n < (int)seq.size(); ++n) {
+        // VariationRealigner.java:2227: chrLengths.get(chr) unboxed; null (-C, name absent) is an NPE
+        if (chrLen < 0) fatalError("option -C: contig name absent from the BAM header; VarDictJava throws a "
+                                   "NullPointerException in findbi (VariationRealigner.java:2227)");
         if (position + 6 >= chrLen) break;
         int mm = 0, i = 0;
         std::set<char> m;
@@ -1576,7 +1582,7 @@ void realignlgins(VariationData& vd, Reference& ref, const Config& cfg, const Re
             Variation* mref = ref.has(bi) ? getVariationMaybe(NIV, bi, ref.at(bi)) : nullptr;
             if (rpflag && !bams.empty() && (int)ins.size() >= 5 && (int)ins.size() < maxReadLength - 10
                     && mref != nullptr && mref->varsCount != 0
-                    && noPassingReads(bams, region.chr, bi, bi + (int)ins.size())
+                    && noPassingReads(bams, chrNameFor(cfg.chromosomeNameIsNumber, region.chr), cfg.chromosomeNameIsNumber, bi, bi + (int)ins.size())
                     && kref.varsCount > 2 * mref->varsCount) {
                 adjCnt(kref, *mref, mref);
             }
@@ -1661,7 +1667,7 @@ void realignlgins(VariationData& vd, Reference& ref, const Config& cfg, const Re
             Variation* mref = ref.has(bi) ? getVariationMaybe(NIV, bi, ref.at(bi)) : nullptr;
             if (rpflag && !bams.empty() && (int)ins.size() >= 5 && (int)ins.size() < maxReadLength - 10
                     && mref != nullptr && mref->varsCount != 0
-                    && noPassingReads(bams, region.chr, bi, bi + (int)ins.size())
+                    && noPassingReads(bams, chrNameFor(cfg.chromosomeNameIsNumber, region.chr), cfg.chromosomeNameIsNumber, bi, bi + (int)ins.size())
                     && kref.varsCount > 2 * mref->varsCount) {
                 adjCnt(kref, *mref, mref);
             }

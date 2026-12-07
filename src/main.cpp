@@ -46,7 +46,7 @@ static void usage() {
       "  Acted on: -G -b -N -n -R -c -S -E -g -x -d -z -k -f -r -B -q -Q -O -P -o -m -X -I -L -M -T -K -Y\n"
       "            -w -W -A -F -p -t -h -i -J -j -D -DP -3 -u -UN -U/--nosv --deldupvar -V -a -chimeric\n"
       "            -fisher -mfreq -nmfreq --chunk -th/--threads\n"
-      "  Accepted but without effect: -v -y -C -VS -s -e -Z\n"
+      "  Accepted but without effect: -v -y -VS -s -e -Z\n"
       "  (-T is applied in the matching loop only; a few insertion rows still differ from Java.)\n"
       "  Somatic (paired) mode: -b 'tumor|normal' -N 'tumor|normal' (55-column output)\n"
       "  Amplicon (multiplex) mode: -a EDGE:FRACTION with an 8-column amplicon BED (38-column output)\n"
@@ -341,6 +341,7 @@ static int run(int argc, char** argv) {
     c.chimeric = has("chimeric");
     c.disableSV = has("U");                   // -U / --nosv
     c.deleteDuplicateVariants = has("deldupvar");
+    c.chromosomeNameIsNumber = has("C");      // RecordPreprocessor.getChrName
     c.debug = has("D");
     c.moveIndelsTo3 = has("3");
     c.uniqueModeAlignment = has("u");

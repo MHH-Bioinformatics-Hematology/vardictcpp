@@ -9,6 +9,14 @@
 #include <vector>
 
 namespace vardict {
+// Report an unrecoverable condition (where VarDictJava would die with an exception) and exit; safe from
+// worker threads, where a throw would reach std::terminate.
+[[noreturn]] inline void fatalError(const std::string& msg) {
+    std::fprintf(stderr, "vardictcpp: error: %s\n", msg.c_str());
+    std::fflush(stderr);
+    std::_Exit(1);
+}
+
 
 // String.split(regex): trailing empty strings dropped; a leading empty field is kept (a zero-width match at
 // the start never produces one). The default "\t" and other plain single characters skip the regex engine.

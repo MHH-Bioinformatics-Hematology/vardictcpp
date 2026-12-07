@@ -16,6 +16,14 @@ struct Region {
     int insertEnd = 0;
 };
 
+// RecordPreprocessor.getChrName: with -C a leading "chr" is removed from region.chr. The result is the
+// name VarDictJava uses for chrLengths lookups and noPassingReads queries (not for the main BAM query,
+// the reference or the printed chromosome).
+inline std::string chrNameFor(bool chromosomeNameIsNumber, const std::string& chr) {
+    if (chromosomeNameIsNumber && chr.compare(0, 3, "chr") == 0) return chr.substr(3);
+    return chr;
+}
+
 // Split regions longer than chunkSize into consecutive windows (mirrors the Java --chunk change),
 // bounding per-region memory. chunkSize <= 0 leaves regions unchanged.
 inline std::vector<Region> splitLongRegions(const std::vector<Region>& in, int chunkSize) {
