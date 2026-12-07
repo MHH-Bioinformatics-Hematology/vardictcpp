@@ -50,7 +50,7 @@ static std::string fmt(double v, const char* pat) {
 // strand-bias Fisher p-value + odds-ratio after QStd, and switches numeric formatting to
 // getRoundedValueToPrint (drops trailing .0 / trailing zeros).
 static void appendVariantFisher(std::string& out, const Config& cfg, const Region& region, const Variant& v) {
-    FisherExact fisher(v.refFwd, v.refRev, v.varFwd, v.varRev);
+    FisherExact fisher(v.refFwd, v.refRev, v.varFwd, v.varRev, cfg.vcf);  // --vcf = teststrandbias.R
     std::string pvalue   = getRounded(5, fisher.getPValue());
     std::string oddratio = fisher.getOddRatio();
 
