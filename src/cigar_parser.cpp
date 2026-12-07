@@ -507,7 +507,34 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
             return r;
         };
 
+        // -u / -UN (CigarParser.skipOverlappingReads, java 1887-1920): when mates overlap, stop counting this
+        // read at the first reference position the mate already covers. `rpos` is Java's `start`,
+        // `readStart` its `position`; the reference length is the record's ORIGINAL cigar.
+        const bool pairedSameChr = (c.flag & BAM_FPAIRED) && c.mtid == c.tid;
+        int origRefLen = 0;
+        if (cfg_.uniqueModeAlignment || cfg_.uniqueModeSecondInPair) {
+            const uint32_t* oc = bam_get_cigar(b);
+            for (uint32_t kk = 0; kk < c.n_cigar; ++kk) {
+                int o = bam_cigar_op(oc[kk]);
+                if (o == BAM_CMATCH || o == BAM_CDEL || o == BAM_CREF_SKIP || o == BAM_CEQUAL || o == BAM_CDIFF)
+                    origRefLen += (int)bam_cigar_oplen(oc[kk]);
+            }
+        }
+        const int mateAlignmentStart = c.mpos + 1;
+        auto skipOverlappingReads = [&]() {
+            if (cfg_.uniqueModeAlignment && pairedSameChr && !reverse && rpos >= mateAlignmentStart) return true;
+            if (cfg_.uniqueModeSecondInPair && (c.flag & BAM_FREAD2) && pairedSameChr) {
+                if (readStart >= mateAlignmentStart) {
+                    if (rpos >= mateAlignmentStart && rpos <= mateAlignmentStart + origRefLen - 1) return true;
+                } else if (rpos >= mateAlignmentStart && mateAlignmentStart <= c.pos + origRefLen) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
         for (uint32_t k = 0; k < cigv.size(); ++k) {
+            if ((cfg_.uniqueModeAlignment || cfg_.uniqueModeSecondInPair) && skipOverlappingReads()) break;
             char op = cigv[k].second;
             int len = cigv[k].first;
             switch (op) {
@@ -654,6 +681,10 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                     if (startWithDeletion) rpos += ddlen;
                     rpos++; qpos++; rpe++;                        // advance past the current base (M: ref+read)
                     i++;
+                    if ((cfg_.uniqueModeAlignment || cfg_.uniqueModeSecondInPair) && skipOverlappingReads()) {
+                        k = (uint32_t)cigv.size();                // Java: break processCigar
+                        break;
+                    }
                 }
                 carryOffset = 0;
                 if (moffset != 0) { carryOffset = moffset; qpos += moffset; rpos += moffset; rpe += moffset; }
