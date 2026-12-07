@@ -194,6 +194,14 @@ static void roundProbeForFilter(Variant& probe) {
     probe.msi   = roundN(probe.msi, 3);
 }
 
+// Patterns.ANY_SV = "<(...)>": ToVarsBuilder.java:951 drops every variant whose alt allele contains such an
+// SV tag when --nosv/-U is set (after the realignment code has already run, as in Java).
+static bool hasAnySV(const std::string& alt) {
+    for (size_t i = alt.find('<'); i != std::string::npos; i = alt.find('<', i + 1))
+        if (i + 4 < alt.size() + 0 && alt[i + 4] == '>') return true;
+    return false;
+}
+
 // Port of Variant.varType() (classify by realized ref/alt alleles, not the raw description).
 static std::string classifyType(const std::string& ref, const std::string& alt) {
     if (ref == alt && ref.size() == 1) return "";
@@ -228,7 +236,8 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
         // (ToVarsBuilder skips the region-bounds check when varsAtCurPosition.sv != null).
         auto svIt = vd.svInfoAt.find(position);
         bool isSVpos = svIt != vd.svInfoAt.end();
-        if (!isSVpos && (position < region.start || position > region.end)) continue;
+        // ToVarsBuilder.java:108: with --deldupvar the region bounds apply to SV positions as well.
+        if ((!isSVpos || cfg.deleteDuplicateVariants) && (position < region.start || position > region.end)) continue;
         auto covIt = vd.refCoverage.find(position);
         if (covIt == vd.refCoverage.end() || covIt->second == 0) continue;
         int totalCov = covIt->second;
@@ -636,6 +645,7 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
             { Variant probe = var; roundProbeForFilter(probe);
               if (!cfg.doPileup && !isGoodVar(cfg, probe, refHicnt, roundN(refMeanMapq, 1), vd.splice)) continue; }
             if (var.vartype == "Complex") adjComplexVar(var);   // SimplePostProcessModule.adjComplex
+            if (cfg.disableSV && hasAnySV(var.varallele)) continue;   // ToVarsBuilder.java:951
             result.push_back(std::move(var));
         }
 
@@ -751,6 +761,7 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
                 { Variant probe = var; roundProbeForFilter(probe);
                   if (!cfg.doPileup && !isGoodVar(cfg, probe, refHicnt, roundN(refMeanMapq, 1), vd.splice)) continue; }
                 if (var.vartype == "Complex") adjComplexVar(var);   // SimplePostProcessModule.adjComplex
+                if (cfg.disableSV && hasAnySV(var.varallele)) continue;   // ToVarsBuilder.java:951
                 result.push_back(std::move(var));
             }
         }
@@ -788,7 +799,8 @@ std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region
             continue;
         auto svIt = vd.svInfoAt.find(position);
         bool isSVpos = svIt != vd.svInfoAt.end();
-        if (!isSVpos && (position < region.start || position > region.end)) continue;
+        // ToVarsBuilder.java:108: with --deldupvar the region bounds apply to SV positions as well.
+        if ((!isSVpos || cfg.deleteDuplicateVariants) && (position < region.start || position > region.end)) continue;
         auto covIt = vd.refCoverage.find(position);
         if (covIt == vd.refCoverage.end() || covIt->second == 0) continue;
         int totalCov = covIt->second;
@@ -959,6 +971,7 @@ std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region
             Variant probe = var;
             roundProbeForFilter(probe);
             var.good = isGoodVar(cfg, probe, refHicnt, roundN(refMeanMapq, 1), vd.splice);
+            if (cfg.disableSV && hasAnySV(var.varallele)) return;   // ToVarsBuilder.java:951
             sp.variants.push_back(std::move(var));
         };
 
