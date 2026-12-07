@@ -218,10 +218,21 @@ struct Sclip : Variation {
     std::map<int, std::map<char,int>> nt;                          // pos -> base -> count
     std::map<int, std::map<char, std::shared_ptr<Variation>>> seq; // pos -> base -> Variation
     std::string sequence;
+    bool sequenceSet = false;   // Java: Sclip.sequence != null (findconseq result cached, even when empty)
     bool used = false;
     int start=0, end=0, mstart=0, mend=0, mlen=0, disc=0, softp=0;
     std::map<int,int> soft;
+    std::vector<int> softOrder;   // insertion order of `soft` keys (Java: LinkedHashMap, Sclip.java:41)
     std::vector<Mate> mates;
 };
+
+// Key of the largest count in Sclip.soft; ties resolve to the first-inserted key, as Java's stable
+// sort (comparing(value).reversed()) over the LinkedHashMap entry set does
+// (VariationRealigner.java:199-202, StructuralVariantsProcessor.java:152-157,322-327,1371-1378).
+inline int dominantSoft(const Sclip& s) {
+    int bestp = 0, bestc = -1;
+    for (int p : s.softOrder) { int c = s.soft.at(p); if (c > bestc) { bestc = c; bestp = p; } }
+    return bestp;
+}
 
 } // namespace vardict

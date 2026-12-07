@@ -77,6 +77,7 @@ public:
     }
     static constexpr int SEED_1 = 17;
     static constexpr int SEED_2 = 12;
+    static constexpr int ADSEED = 6;    // Configuration.ADSEED (adaptor seed length)
 
 private:
     // A disjoint reference segment loaded by ensure() (1-based, `start` is its first position).

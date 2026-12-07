@@ -126,7 +126,7 @@ static std::string determinateType(const Config& cfg, const Variant& standardVar
 // combineAnalysis back-subtraction bias string. minBiasReads==0 is treated as 2 (matching tovars call sites).
 static int strandBiasLocal(int fwd, int rev, const Config& cfg) {
     int minb = cfg.minBiasReads == 0 ? 2 : cfg.minBiasReads;
-    if (fwd + rev <= 12) return (fwd > 0 && rev > 0) ? 2 : 0;
+    if (fwd + rev <= 12) return (fwd * rev > 0) ? 2 : 0;
     double tot = fwd + rev;
     bool ok = (fwd / tot >= cfg.bias) && (rev / tot >= cfg.bias) && fwd >= minb && rev >= minb;
     return ok ? 2 : 1;

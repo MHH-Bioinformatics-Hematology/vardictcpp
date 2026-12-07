@@ -9,7 +9,7 @@ namespace vardict {
 // 1 = biased, 2 = both strands well represented.
 static int strandBias(int fwd, int rev, int minBiasReads, double bias) {
     if (fwd + rev <= 12) {
-        return (fwd > 0 && rev > 0) ? 2 : 0;
+        return (fwd * rev > 0) ? 2 : 0;   // Java: forwardCount * reverseCount > 0 (two negatives count)
     }
     double tot = fwd + rev;
     bool ok = (fwd / tot >= bias) && (rev / tot >= bias) && fwd >= minBiasReads && rev >= minBiasReads;
@@ -580,7 +580,7 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
         // Variation's getDir counts at position -- NOT recomputed from the displayed RefFwd/RefRev,
         // which for insertions are re-sourced from the position+1 reference variation. If no reference
         // variant exists (varsCount==0), Java prepends "0".
-        std::string refBiasFlag = (refVar && refVar->varsCount > 0)
+        std::string refBiasFlag = (refVar && refVar->varsCount != 0)  // ToVarsBuilder.java:432: only varsCount == 0 is skipped; a negative count still gets its flag
             ? std::to_string(strandBias(refVar->varsCountOnForward, refVar->varsCountOnReverse,
                                         cfg.minBiasReads == 0 ? 2 : cfg.minBiasReads, cfg.bias))
             : "0";
@@ -655,9 +655,9 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
             var.endPosition = position;
             var.totalPosCoverage = finalTotalCov;
             var.varsCount = v.varsCount;
-            var.varFwd = v.varsCountOnForward;
-            var.varRev = v.varsCountOnReverse;
-            var.refFwd = refFwdOut; var.refRev = refRevOut;
+            var.varFwd = std::max(0, v.varsCountOnForward);
+            var.varRev = std::max(0, v.varsCountOnReverse);
+            var.refFwd = std::max(0, refFwdOut); var.refRev = std::max(0, refRevOut);  // adjustVariantCounts (ToVarsBuilder.java:496-516)
             var.frequency = af;
             var.pmean = v.varsCount ? v.meanPosition / v.varsCount : 0;
             var.qmean = v.varsCount ? v.meanQuality / v.varsCount : 0;
@@ -919,8 +919,8 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
                 Variant var;
                 var.startPosition = position; var.endPosition = position;
                 var.totalPosCoverage = finalTotalCov; var.varsCount = v.varsCount;
-                var.varFwd = v.varsCountOnForward; var.varRev = v.varsCountOnReverse;
-                var.refFwd = refFwdOut; var.refRev = refRevOut;
+                var.varFwd = std::max(0, v.varsCountOnForward); var.varRev = std::max(0, v.varsCountOnReverse);
+                var.refFwd = std::max(0, refFwdOut); var.refRev = std::max(0, refRevOut);  // adjustVariantCounts (ToVarsBuilder.java:496-516)
                 var.frequency = af;
                 // ToVarsBuilder.createInsertion: extraFrequency = extracnt / ttcov (same denominator as
                 // frequency). realignins accumulates extracnt into the insertion Variation via adjCnt;
@@ -1120,7 +1120,7 @@ std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region
         // Reference component of the strand-bias flag: the ref variant's OWN frozen flag (from its
         // getDir counts at position), NOT recomputed from the re-sourced RefFwd/RefRev. Identical to
         // callVariants (line 350) / ToVarsBuilder line 937-941.
-        std::string refBiasFlag = (refVar && refVar->varsCount > 0)
+        std::string refBiasFlag = (refVar && refVar->varsCount != 0)  // ToVarsBuilder.java:432: only varsCount == 0 is skipped; a negative count still gets its flag
             ? std::to_string(strandBias(refVar->varsCountOnForward, refVar->varsCountOnReverse,
                                         cfg.minBiasReads == 0 ? 2 : cfg.minBiasReads, cfg.bias))
             : "0";
@@ -1264,9 +1264,9 @@ std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region
             var.endPosition = position;
             var.totalPosCoverage = finalTotalCov;
             var.varsCount = v.varsCount;
-            var.varFwd = v.varsCountOnForward;
-            var.varRev = v.varsCountOnReverse;
-            var.refFwd = refFwdOut; var.refRev = refRevOut;
+            var.varFwd = std::max(0, v.varsCountOnForward);
+            var.varRev = std::max(0, v.varsCountOnReverse);
+            var.refFwd = std::max(0, refFwdOut); var.refRev = std::max(0, refRevOut);  // adjustVariantCounts (ToVarsBuilder.java:496-516)
             var.frequency = af;
             var.pmean = v.varsCount ? v.meanPosition / v.varsCount : 0;
             var.qmean = v.varsCount ? v.meanQuality / v.varsCount : 0;
@@ -1327,7 +1327,8 @@ std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region
                                   allele.find('#') != std::string::npos ||
                                   allele.find('^') != std::string::npos;
                 char anchor = ref.has(position - 1) ? ref.at(position - 1) : refBase;
-                var.startPosition = position - 1;
+                // ToVarsBuilder: only a simple deletion shifts startPosition-- (complex "&/#/^" skips the block).
+                var.startPosition = complexDel ? position : position - 1;
                 var.endPosition = position + dl - 1;
                 if (dl >= cfg.SVMINLEN) {
                     var.varallele = "<DEL>";
@@ -1344,6 +1345,10 @@ std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region
                           ampMatch = (c == 'A' || c == 'T' || c == 'G' || c == 'C');
                       } }
                     if (ampMatch) {
+                        // AMP_ATGC: endPosition += extra.length (ToVarsBuilder.java:765-777)
+                        { size_t a = allele.find('&'); int extraLen = 0;
+                          for (size_t z = a + 1; z < allele.size(); ++z) { char c = allele[z]; if (c=='A'||c=='T'||c=='G'||c=='C') extraLen++; else break; }
+                          var.endPosition += extraLen; }
                         int tpc = var.totalPosCoverage;
                         auto cprev = vd.refCoverage.find(var.startPosition - 1);
                         if (cprev != vd.refCoverage.end()) tpc = cprev->second;
@@ -1466,8 +1471,8 @@ std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region
                 Variant var;
                 var.startPosition = position; var.endPosition = position;
                 var.totalPosCoverage = finalTotalCov; var.varsCount = v.varsCount;
-                var.varFwd = v.varsCountOnForward; var.varRev = v.varsCountOnReverse;
-                var.refFwd = refFwdOut; var.refRev = refRevOut;
+                var.varFwd = std::max(0, v.varsCountOnForward); var.varRev = std::max(0, v.varsCountOnReverse);
+                var.refFwd = std::max(0, refFwdOut); var.refRev = std::max(0, refRevOut);  // adjustVariantCounts (ToVarsBuilder.java:496-516)
                 var.frequency = af;
                 // ToVarsBuilder.createInsertion sets extraFrequency = extracnt / insCov (same denominator
                 // as frequency). The somatic insertion loop previously used raw totalCov and omitted

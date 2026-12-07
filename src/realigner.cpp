@@ -6,6 +6,7 @@
 #include <vector>
 #include <string>
 #include <set>
+#include <unordered_set>
 #include <cmath>
 
 namespace vardict {
@@ -322,8 +323,22 @@ static Match findMatchRev(std::string seq, Reference& ref, int position, int dir
 
 // ---- soft-clip consensus (findconseq) -----------------------------------------------------------
 
-static const std::string& findconseq(Sclip& sc) {
-    if (!sc.sequence.empty() || sc.used) return sc.sequence; // sequence cached (may be "")
+// --adaptor (VarDictLauncher.java:105-117): 6-mer seeds of each adaptor, forward and reverse-complement.
+static std::unordered_set<std::string> g_adaptorForward, g_adaptorReverse;
+void setAdaptors(const std::vector<std::string>& adaptors) {
+    g_adaptorForward.clear(); g_adaptorReverse.clear();
+    for (const std::string& sequence : adaptors) {
+        for (int i = 0; i <= 6 && i + Reference::ADSEED < (int)sequence.size(); i++) {
+            std::string fwd = sequence.substr(i, Reference::ADSEED);
+            g_adaptorForward.insert(fwd);
+            g_adaptorReverse.insert(complementStr(reverseStr(fwd)));
+        }
+    }
+}
+
+// dir: 3 / 5 for the realignlgdel / realignlgins30 calls (VariationUtils.findconseq `dir`), else 0.
+static const std::string& findconseq(Sclip& sc, int dir = 0) {
+    if (sc.sequenceSet) return sc.sequence; // Java: sequence != null -> cached (may be "")
     int total = 0, match = 0;
     std::string seq;
     bool flag = false;
@@ -361,7 +376,13 @@ static const std::string& findconseq(Sclip& sc) {
         if (SEQ.size() >= 8 && (SEQ.substr(1, 7) == "AAAAAAA" || SEQ.substr(1, 7) == "TTTTTTT")) sc.used = true;
         if (islowcomplexseq(SEQ)) sc.used = true;
     }
+    // VariationUtils.java:136-146: drop a consensus that starts with an adaptor seed.
+    if (!SEQ.empty() && (int)SEQ.size() >= Reference::ADSEED) {
+        if (dir == 3) { if (g_adaptorForward.count(SEQ.substr(0, Reference::ADSEED))) SEQ.clear(); }
+        else if (dir == 5) { if (g_adaptorReverse.count(reverseStr(SEQ.substr(0, Reference::ADSEED)))) SEQ.clear(); }
+    }
     sc.sequence = SEQ;
+    sc.sequenceSet = true;
     return sc.sequence;
 }
 
@@ -476,7 +497,8 @@ void adjustMNP(VariationData& vd, Reference& ref, const Config&, const Region&) 
             auto lit = vp.find(left);
             if (lit != vp.end()) {
                 Variation& tref = lit->second;
-                if (tref.varsCount > 0 && tref.varsCount < vref.varsCount &&
+                if (tref.varsCount <= 0) continue;   // VariationRealigner.java:318-320: skips the right-side check too
+                if (tref.varsCount < vref.varsCount &&
                     tref.meanPosition / tref.varsCount <= i + 1) { adjCnt(vref, tref); vp.erase(left); }
             }
             auto rposIt = vd.nonInsertionVariants.find(position + i + 1);
@@ -535,18 +557,19 @@ void adjustMNP(VariationData& vd, Reference& ref, const Config&, const Region&) 
 // soft clips into the "+SEQ" insertion. Extracted so realignlgins30 can re-run it on the single allele
 // it just created (Java calls realignins({bi:{ins:cnt}}) inline), which the whole-map realignins pass
 // -- run earlier in the pipeline -- never sees.
-static void realignOneIns(VariationData& vd, Reference& ref, const Config& cfg, int maxReadLength,
+static std::string realignOneIns(VariationData& vd, Reference& ref, const Config& cfg, int maxReadLength,
                           int position, const std::string& vn, int insertionCount) {
+        std::string NEWINS; // Java realignins return value (VariationRealigner.java:666,913,963)
         auto& NIV = vd.nonInsertionVariants;
         auto isATGC = [](char c){ return c=='A'||c=='C'||c=='G'||c=='T'; };
         // Parse the insertion-description grammar (VariationRealigner.realignins): a complex insertion
         // "+SEQ", optionally with "&extra", "#compm", "<dupN>ins3" or a "^N"/"^ATGC" tail. The old port
         // only handled plain "+SEQ" and dropped any '&'/'#' insertion, so complex insertions never
         // consumed their soft clips (and later plain insertions wrongly did).
-        if (vn.empty() || vn[0] != '+') return;
+        if (vn.empty() || vn[0] != '+') return NEWINS;
         std::string insert;   // BEGIN_PLUS_ATGC: leading ATGC run after '+'
         for (size_t k = 1; k < vn.size() && isATGC(vn[k]); ++k) insert += vn[k];
-        if (insert.empty()) return;
+        if (insert.empty()) return NEWINS;
         int inslen = (int)insert.size();
         std::string ins3;     // DUP_NUM_ATGC: <dup(\d+)>([ATGC]+)$
         { size_t d = vn.find("<dup");
@@ -646,6 +669,31 @@ static void realignOneIns(VariationData& vd, Reference& ref, const Config& cfg, 
                 if (sc3pp > position && ref.has(position)) lref = getVariationMaybe(NIV, position, ref.at(position));
                 if ((int)insert.size() > tvmp) lref = nullptr;
                 adjCnt(vref, tv, lref); tv.used = true;
+                // VariationRealigner.java:897-914: a long insertion whose 3' clip lies inside its
+                // repeat unit has the clip consensus bases written over the insertion sequence.
+                if ((int)insert.size() + 1 == (int)vn.size() && (int)insert.size() > maxReadLength &&
+                    sc3pp >= position + 1 + (int)insert.size()) {
+                    int flag = 0;
+                    int offset = (sc3pp - position - 1) % (int)insert.size();
+                    std::string tvn = vn;
+                    for (int seqi = 0; seqi < (int)seq.size() && seqi + offset < (int)insert.size(); seqi++) {
+                        if (seq[seqi] != insert[seqi + offset]) {
+                            flag++;
+                            tvn[seqi + offset + 1] = seq[seqi];
+                        }
+                    }
+                    if (flag > 0) {
+                        auto& vm = vd.insertionVariants[position];
+                        auto vit = vm.find(vn);
+                        if (vit != vm.end()) {
+                            Variation moved = vit->second;      // re-key the allele: vn -> tvn (replacing any tvn)
+                            vm.erase(vit);
+                            vm.erase(tvn);
+                            vm[tvn] = moved;
+                            NEWINS = tvn;
+                        }
+                    }
+                }
             }
         }
         if (!f3.scp.empty() && !f5.scp.empty()) {
@@ -658,6 +706,7 @@ static void realignOneIns(VariationData& vd, Reference& ref, const Config& cfg, 
                 adjRefFactor(&vref, -(first3 - first5 - 1) / (double)maxReadLength);
             }
         }
+        return NEWINS;
 }
 
 void realignins(VariationData& vd, Reference& ref, const Config& cfg, const Region& region, int maxReadLength) {
@@ -966,7 +1015,7 @@ void realignlgdel(VariationData& vd, Reference& ref, const Config& cfg, const Re
         int cnt = sc5v.varsCount;
         if (cnt < cfg.minReads) break;
         if (sc5v.used) continue;
-        std::string seq = findconseq(sc5v);
+        std::string seq = findconseq(sc5v, 5);
         if (seq.empty() || (int)seq.size() < 7) continue;
         int bp = findbp(seq, p - 5, ref, -1, vd.chrLen, cfg.indelsize);
         std::string EXTRA;
@@ -1076,7 +1125,7 @@ void realignlgdel(VariationData& vd, Reference& ref, const Config& cfg, const Re
         int cnt = sc3v.varsCount;
         if (cnt < cfg.minReads) break;
         if (sc3v.used) continue;
-        std::string seq = findconseq(sc3v);
+        std::string seq = findconseq(sc3v, 3);
         if (seq.empty() || (int)seq.size() < 7) continue;
         int bp = findbp(seq, p + 5, ref, 1, vd.chrLen, cfg.indelsize);
         std::string EXTRA;
@@ -1224,8 +1273,8 @@ void realignlgins30(VariationData& vd, Reference& ref, const Config& cfg, const 
             if (sc3v.used) continue;
             if (p5 - p3 > maxReadLength * 2.5) continue;
             if (p3 - p5 > maxReadLength - 10) continue;
-            const std::string& seq5 = findconseq(sc5v);
-            const std::string& seq3 = findconseq(sc3v);
+            const std::string& seq5 = findconseq(sc5v, 5);
+            const std::string& seq3 = findconseq(sc3v, 3);
             if ((int)seq5.size() <= 10 || (int)seq3.size() <= 10) continue;
             if (!(cnt5 / (double)cnt3 >= 0.08 && cnt5 / (double)cnt3 <= 12)) continue;
             Match35 m = find35match(seq5, seq3);
@@ -1513,8 +1562,9 @@ void realignlgins(VariationData& vd, Reference& ref, const Config& cfg, const Re
         // that span it, then bump the SV anchor's split count by the newly attracted reads.
         {
             int origCount = iref.varsCount;
-            realignOneIns(vd, ref, cfg, maxReadLength, bi, "+" + ins, origCount);
-            Variation& kref = vd.insertionVariants[bi]["+" + ins];
+            std::string newins = realignOneIns(vd, ref, cfg, maxReadLength, bi, "+" + ins, origCount);
+            if (newins.empty()) newins = "+" + ins; // VariationRealigner.java:1741-1745
+            Variation& kref = vd.insertionVariants[bi][newins];
             auto svit = vd.svInfoAt.find(bi);
             if (svit != vd.svInfoAt.end()) svit->second.splits += kref.varsCount - origCount;
             // VariationRealigner.realignlgins (1749-1755): a tandem-repeat insertion (rpflag) with no
@@ -1600,8 +1650,8 @@ void realignlgins(VariationData& vd, Reference& ref, const Config& cfg, const Re
         // bump the SV anchor's split count by the newly attracted reads (see the 5' branch).
         {
             int origCount = iref.varsCount;
-            realignOneIns(vd, ref, cfg, maxReadLength, bi, "+" + ins, origCount);
-            Variation& kref = vd.insertionVariants[bi]["+" + ins];
+            realignOneIns(vd, ref, cfg, maxReadLength, bi, "+" + ins, origCount); // result unused (Java:1918)
+            Variation& kref = iref; // Java:1920 reads iref, which follows a NEWINS rename
             auto svit = vd.svInfoAt.find(bi);
             if (svit != vd.svInfoAt.end()) svit->second.splits += kref.varsCount - origCount;
             // VariationRealigner.realignlgins (1921-1926): tandem-repeat reference drain (see 5' branch).
@@ -1681,9 +1731,7 @@ void filterSVList(std::vector<Sclip>& list, int maxReadLength,
             if (!(sv.varsCount / (double)sv.disc >= 0.35 && sv.varsCount >= 5)) sv.used = true;
         }
         // dominant soft-clip position (max count; lowest position on tie)
-        int bestp = 0, bestc = -1;
-        for (auto& [p, cnt] : sv.soft) if (cnt > bestc) { bestc = cnt; bestp = p; }
-        sv.softp = sv.soft.empty() ? 0 : bestp;
+        sv.softp = sv.soft.empty() ? 0 : dominantSoft(sv);
         // VariationRealigner.filterSV (l.201-205): register this cluster under its dominant soft clip.
         if (softp2sv && sv.softp != 0) (*softp2sv)[sv.softp].push_back(&sv);
     }
@@ -1747,9 +1795,7 @@ void findDEL(VariationData& vd, Reference& ref, const Config& cfg, const Region&
         return tv;
     };
     auto dominantSoftp = [](const Sclip& del) {
-        int softp = 0, bestc = -1;
-        for (auto& [p, cnt] : del.soft) if (cnt > bestc) { bestc = cnt; softp = p; }
-        return softp;
+        return del.soft.empty() ? 0 : dominantSoft(del);
     };
 
     // Forward DEL clusters (svfdel): reads anchor left, mates map far right; the 3' soft clip carries the
@@ -1979,6 +2025,67 @@ void findDELdisc(VariationData& vd, Reference& ref, const Config& cfg, const Reg
     }
 }
 
+// StructuralVariantsProcessor.findINVdisc (java 1141-1334): <INV> from reciprocal same-orientation
+// discordant clusters only (no split reads needed). 5' pairs (svfinv5 x svrinv5) first, then 3' pairs
+// (svfinv3 x svrinv3); the matching reciprocal lists of the other end are marked used.
+void findINVdisc(VariationData& vd, Reference& ref, const Config& cfg, const Region& region, int maxReadLength) {
+    (void)region;
+    auto& NIV = vd.nonInsertionVariants;
+    const int SVFLANK = Config::SVFLANK;
+    auto run = [&](std::vector<Sclip>& fl, std::vector<Sclip>& rl, bool five,
+                   std::vector<Sclip>& m1, std::vector<Sclip>& m2) {
+        for (auto& f : fl) {
+            if (f.used) continue;
+            int cnt = f.varsCount, me = f.mend, ms = f.mstart, end = f.end, start = f.start;
+            double nm = f.numberOfMismatches, pmean = f.meanPosition, qmean = f.meanQuality, Qmean = f.meanMappingQuality;
+            if (five && !(Qmean / (double)cnt > Config::DISCPAIRQUAL)) continue;   // java 1160 (5' only)
+            for (auto& r : rl) {
+                if (r.used) continue;
+                int rcnt = r.varsCount, rstart = r.start, rms = r.mstart;
+                double rnm = r.numberOfMismatches, rpmean = r.meanPosition, rqmean = r.meanQuality, rQmean = r.meanMappingQuality;
+                if (!(rQmean / (double)rcnt > Config::DISCPAIRQUAL)) continue;
+                if (!(cnt + rcnt > cfg.minReads + 5)) continue;
+                bool ov = five ? isOverlapSV(end, me, rstart, rms, maxReadLength)
+                               : isOverlapSV(me, end, rms, rstart, maxReadLength);
+                if (!ov) continue;
+                int bp, pe;
+                if (five) { bp = std::abs((end + rstart) / 2); pe = std::abs((me + rms) / 2); }
+                else      { pe = std::abs((end + rstart) / 2); bp = std::abs((me + rms) / 2); }
+                int need = five ? pe : bp;
+                if (!ref.has(need)) ref.ensure(need - 150, need + 150, cfg.numberNucleotideToExtend + 300);
+                int len = pe - bp + 1;
+                std::string ins5 = reverseComplement(joinRef(ref, bp, bp + SVFLANK - 1));
+                std::string ins3 = reverseComplement(joinRef(ref, pe - SVFLANK + 1, pe));
+                std::string ins = ins3 + "<inv" + std::to_string(len - 2 * SVFLANK) + ">" + ins5;
+                if (len - 2 * SVFLANK <= 0) ins = reverseComplement(joinRef(ref, bp, pe));
+                Variation& vref = getVariation(NIV, bp, "-" + std::to_string(len) + "^" + ins);
+                f.used = true; r.used = true;
+                vref.pstd = true; vref.qstd = true;
+                Variation tmp;
+                tmp.varsCount = cnt + rcnt; tmp.highQualityReadsCount = cnt + rcnt;
+                tmp.varsCountOnForward = cnt; tmp.varsCountOnReverse = rcnt;
+                tmp.meanQuality = qmean + rqmean; tmp.meanPosition = pmean + rpmean;
+                tmp.meanMappingQuality = Qmean + rQmean; tmp.numberOfMismatches = nm + rnm;
+                adjCnt(vref, tmp);
+                SVInfo& sv = vd.svInfoAt[bp];
+                sv.type = "INV"; sv.pairs += cnt;
+                if (five) {
+                    { auto it = vd.softClips5End.find(start); if (it != vd.softClips5End.end()) sv.splits += it->second.varsCount; }
+                    { auto it = vd.softClips5End.find(ms);    if (it != vd.softClips5End.end()) sv.splits += it->second.varsCount; }
+                } else {
+                    { auto it = vd.softClips3End.find(end + 1); if (it != vd.softClips3End.end()) sv.splits += it->second.varsCount; }
+                    { auto it = vd.softClips3End.find(me + 1);  if (it != vd.softClips3End.end()) sv.splits += it->second.varsCount; }
+                }
+                sv.clusters++;
+                if (!vd.refCoverage.count(bp)) vd.refCoverage[bp] = 2 * cnt;
+                markSV(bp, pe, {&m1, &m2}, maxReadLength);
+            }
+        }
+    };
+    run(vd.svfinv5, vd.svrinv5, true, vd.svfinv3, vd.svrinv3);
+    run(vd.svfinv3, vd.svrinv3, false, vd.svfinv5, vd.svrinv5);
+}
+
 // StructuralVariantsProcessor.findDUPdisc (StructuralVariantsProcessor.java 1330-1608). Turns a
 // discordant duplication cluster (svfdup/svrdup) into a <DUP> at its breakpoint: refine the breakpoint
 // from the dominant soft clip's split-read match, build the "+<dup>" insertion, and fold the pair count
@@ -1998,11 +2105,7 @@ void findDUPdisc(VariationData& vd, Reference& ref, const Config& cfg, const Reg
         t.meanMappingQuality = Qf + Qr; t.numberOfMismatches = nf + nr;
         return t;
     };
-    auto domSoft = [](const std::map<int,int>& soft) {  // soft key with max count (Java sort by value desc)
-        int bestp = 0, bestc = -1;
-        for (auto& [p, c] : soft) if (c > bestc) { bestc = c; bestp = p; }
-        return bestp;
-    };
+    auto domSoft = [](const Sclip& dup) { return dominantSoft(dup); };  // Java stable sort by value desc
 
     // forward clusters (svfdup)
     for (auto& dup : vd.svfdup) {
@@ -2023,7 +2126,7 @@ void findDUPdisc(VariationData& vd, Reference& ref, const Config& cfg, const Reg
         double qmeanf = qmean, qmeanr = qmean, Qmeanf = Qmean, Qmeanr = Qmean;
         double pmeanf = pmean, pmeanr = pmean, nmf = nm, nmr = nm;
         if (!dup.soft.empty()) {
-            pe = domSoft(dup.soft);
+            pe = domSoft(dup);
             auto it3 = vd.softClips3End.find(pe);
             if (it3 == vd.softClips3End.end()) continue;
             if (it3->second.used) continue;
@@ -2084,7 +2187,7 @@ void findDUPdisc(VariationData& vd, Reference& ref, const Config& cfg, const Reg
         double qmeanf = qmean, qmeanr = qmean, Qmeanf = Qmean, Qmeanr = Qmean;
         double pmeanf = pmean, pmeanr = pmean, nmf = nm, nmr = nm;
         if (!dup.soft.empty()) {
-            bp = domSoft(dup.soft);
+            bp = domSoft(dup);
             auto it5 = vd.softClips5End.find(bp);
             if (it5 == vd.softClips5End.end()) continue;
             Sclip& cs5 = it5->second;
@@ -2144,7 +2247,7 @@ static void findINVsub(std::vector<Sclip>& svref, int dir, int side,
         if (inv.used) continue;
         if (inv.varsCount < cfg.minReads) continue;
         // dominant soft-clip position (max count; lowest position on tie), matching filterSV ordering.
-        int softp = 0; { int bestc = -1; for (auto& [p, cnt] : inv.soft) if (cnt > bestc) { bestc = cnt; softp = p; } }
+        int softp = inv.soft.empty() ? 0 : dominantSoft(inv);
         std::map<int, Sclip>& sclip = dir == 1 ? vd.softClips3End : vd.softClips5End;
 
         // Pull the reciprocal breakpoint's reference AND reads into the window if it lies outside it
