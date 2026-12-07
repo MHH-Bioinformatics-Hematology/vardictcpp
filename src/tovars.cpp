@@ -212,6 +212,46 @@ static std::string classifyType(const std::string& ref, const std::string& alt) 
     return "Complex";
 }
 
+// Emulates java.util.HashMap<Integer,Vars> alignedVariants (ToVarsBuilder.java:93) to recover the order in
+// which SimplePostProcessModule.accept (java:35) iterates positions: bucket = (h ^ h>>>16) & (cap-1),
+// insertion order inside a bucket, capacity 16 doubling when ++size > 0.75*cap (tables never shrink, so a
+// put that is later removed can still trigger a resize). var2vcf_valid.pl keeps the FIRST row among equal
+// AF per start position, so this order decides ties between rows whose map keys differ by one (deletions
+// are keyed at the first deleted base, printed at key-1).
+template <class Seg>
+static void reorderByJavaHashMap(std::vector<Variant>& result, const std::vector<Seg>& segs,
+                                 const std::vector<std::pair<int,int>>& ops) {
+    auto spread = [](uint32_t h) { return h ^ (h >> 16); };
+    size_t cap = 16, size = 0;
+    std::vector<std::vector<int>> table(cap);
+    auto resize = [&]() {
+        std::vector<std::vector<int>> nt(cap * 2);
+        for (auto& b : table) for (int k : b) nt[spread((uint32_t)k) & (cap * 2 - 1)].push_back(k);
+        table.swap(nt); cap *= 2;
+    };
+    for (const auto& [pos, kind] : ops) {
+        if (kind == 0) continue;
+        table[spread((uint32_t)pos) & (cap - 1)].push_back(pos);
+        if (++size > cap * 3 / 4) resize();
+        if (kind == 2) {
+            auto& b = table[spread((uint32_t)pos) & (cap - 1)];
+            b.erase(std::find(b.begin(), b.end(), pos));
+            --size;
+        }
+    }
+    std::unordered_map<int, std::pair<size_t,size_t>> range;
+    for (const auto& sg : segs) range[sg.pos] = {sg.b, sg.e};
+    std::vector<Variant> out;
+    out.reserve(result.size());
+    for (const auto& b : table)
+        for (int k : b) {
+            auto it = range.find(k);
+            if (it == range.end()) continue;
+            for (size_t i = it->second.first; i < it->second.second; ++i) out.push_back(std::move(result[i]));
+        }
+    result.swap(out);
+}
+
 std::vector<Variant> callVariants(const Config& cfg, const Region& region,
                                   const VariationData& vd, Reference& ref) {
     std::vector<Variant> result;
@@ -222,7 +262,29 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
     sortedPositions.reserve(vd.nonInsertionVariants.size());
     for (const auto& kv : vd.nonInsertionVariants) sortedPositions.push_back(kv.first);
     std::sort(sortedPositions.begin(), sortedPositions.end());
+    // ToVarsBuilder.sortVariants (java:299): per position, the candidate list (createVariant rows then
+    // createInsertion rows) is ordered by rounded meanQuality * varsCount descending, then description
+    // string ascending. The printer and var2vcf_valid.pl (first row among equal AF) depend on this order.
+    size_t segStart = 0;
+    int segPos = -1;
+    struct Seg { int pos; size_t b, e; };
+    std::vector<Seg> segs;                 // result range of every processed position
+    // alignedVariants put/remove history (ToVarsBuilder.java:93,151,161,285): 1 = put and kept,
+    // 2 = put then removed by the maxfreq gate, 0 = never put.
+    std::vector<std::pair<int,int>> mapOps;
+    auto sortSegment = [&]() {
+        if (segPos >= 0) segs.push_back({segPos, segStart, result.size()});
+        std::sort(result.begin() + segStart + 0, result.end(), [](const Variant& a, const Variant& b) {
+            double ka = roundHalfEven("0.0", a.qmean) * a.varsCount;
+            double kb = roundHalfEven("0.0", b.qmean) * b.varsCount;
+            if (ka != kb) return ka > kb;
+            return a.descriptionString < b.descriptionString;
+        });
+        segStart = result.size();
+    };
     for (int position : sortedPositions) {
+        sortSegment();
+        segPos = position;
         const VarMap& alleleMap = vd.nonInsertionVariants.at(position);
         // A position carrying a structural-variant marker is emitted even outside the region window
         // (ToVarsBuilder skips the region-bounds check when varsAtCurPosition.sv != null).
@@ -330,8 +392,18 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
                     if (f > maxfreq) maxfreq = f;
                 }
             }
-            if (!cfg.doPileup && freq > 0 && maxfreq <= freq) continue;   // drop the whole position
+            if (!cfg.doPileup && freq > 0 && maxfreq <= freq) {            // drop the whole position
+                bool anyVar = insM != vd.insertionVariants.end();
+                for (const auto& kv : alleleMap) if (kv.second.varsCount != 0) { anyVar = true; break; }
+                // isTheSameVariationOnRef (java:176): a position holding only the reference allele is
+                // skipped before any put.
+                bool onlyRef = insM == vd.insertionVariants.end() && alleleMap.size() == 1 &&
+                               alleleMap.begin()->first.size() == 1 && alleleMap.begin()->first[0] == refBase;
+                mapOps.push_back({position, (anyVar && !onlyRef) ? 2 : 0});
+                continue;
+            }
         }
+        mapOps.push_back({position, 1});
 
         // createInsertion coverage reconciliation (Findings 2a,2c,2d) + collectReferenceVariants pos+1
         // swap (2b), computed read-only (vd is const): running over insertions in sorted order, the
@@ -636,6 +708,7 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
             { Variant probe = var; roundProbeForFilter(probe);
               if (!cfg.doPileup && !isGoodVar(cfg, probe, refHicnt, roundN(refMeanMapq, 1), vd.splice)) continue; }
             if (var.vartype == "Complex") adjComplexVar(var);   // SimplePostProcessModule.adjComplex
+            var.descriptionString = allele;
             result.push_back(std::move(var));
         }
 
@@ -751,10 +824,13 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
                 { Variant probe = var; roundProbeForFilter(probe);
                   if (!cfg.doPileup && !isGoodVar(cfg, probe, refHicnt, roundN(refMeanMapq, 1), vd.splice)) continue; }
                 if (var.vartype == "Complex") adjComplexVar(var);   // SimplePostProcessModule.adjComplex
+                var.descriptionString = allele;
                 result.push_back(std::move(var));
             }
         }
     }
+    sortSegment();
+    reorderByJavaHashMap(result, segs, mapOps);
     return result;
 }
 
