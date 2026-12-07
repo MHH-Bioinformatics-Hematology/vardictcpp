@@ -302,6 +302,9 @@ static int run(int argc, char** argv) {
     c.disableSV = has("U");                   // -U / --nosv
     c.deleteDuplicateVariants = has("deldupvar");
     c.debug = has("D");
+    // CmdParser.java:172-179: -DP picks the printer for variant rows; only "ERR" differs (System.err), any
+    // other value falls back to OUT. The header is always printed on System.out (Mode.printHeader).
+    c.printerErr = has("DP") && opt["DP"] == "ERR";
     if (has("Q")) { c.hasMappingQuality = true; c.mappingQuality = ival("Q", 0); }
     c.chunkSize = ival("chunk", 0);
     // --vcf: native var2vcf output (implies --fisher for the SBF/ODDRATIO columns). --noend / --vcfpass /
@@ -412,7 +415,7 @@ static int run(int argc, char** argv) {
             }
             std::string buf;
             appendAmpliconSegment(buf, c, seg, vars);
-            std::fputs(buf.c_str(), stdout);
+            std::fputs(buf.c_str(), c.printerErr ? stderr : stdout);
         }
         return 0;
     }
@@ -587,7 +590,7 @@ static int run(int argc, char** argv) {
 
     // --vcf buffers the full TSV (var2vcf reorders chromosomes); otherwise stream per region.
     std::string vcfBuf;
-    auto sink = [&](const std::string& s){ if (c.vcf) vcfBuf += s; else std::fputs(s.c_str(), stdout); };
+    auto sink = [&](const std::string& s){ if (c.vcf) vcfBuf += s; else std::fputs(s.c_str(), c.printerErr ? stderr : stdout); };
     const int nreg = (int)regions.size();
     int nthreads = std::max(1, std::min(c.threads, nreg));
     if (nthreads == 1) {

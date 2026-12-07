@@ -45,6 +45,7 @@ struct Config {
     bool disableSV = false;   // -U / --nosv
     bool deleteDuplicateVariants = false; // --deldupvar
     bool debug = false;       // -D / --debug: append the DEBUG column
+    bool printerErr = false;  // -DP ERR: variant rows go to stderr (header stays on stdout)
     bool hasMappingQuality = false;
     int mappingQuality = 0;   // -Q  skip reads with MAPQ below this (RecordPreprocessor)
     static constexpr int EXTENSION = 5000;
