@@ -21,7 +21,7 @@ namespace vardict {
 // thread — htslib file/index/header handles are not shared across threads.
 class BamReader {
 public:
-    explicit BamReader(const std::string& bamPath) {
+    explicit BamReader(const std::string& bamPath) : path_(bamPath) {
         fp_ = sam_open(bamPath.c_str(), "r");
         if (!fp_) throw std::runtime_error("cannot open BAM " + bamPath);
         // Keep the last few MB of decompressed BGZF blocks: consecutive (sorted, often overlapping or
@@ -40,12 +40,14 @@ public:
     }
     BamReader(const BamReader&) = delete;
     BamReader& operator=(const BamReader&) = delete;
+    const std::string& path() const { return path_; }
     samFile*    fp()  const { return fp_; }
     hts_idx_t*  idx() const { return idx_; }
     bam_hdr_t*  hdr() const { return hdr_; }
     // Whether the BAM header knows a reference named `name` (catches chromosome-naming mismatches).
     bool hasContig(const std::string& name) const { return bam_name2id(hdr_, name.c_str()) >= 0; }
 private:
+    std::string path_;
     samFile*   fp_  = nullptr;
     hts_idx_t* idx_ = nullptr;
     bam_hdr_t* hdr_ = nullptr;
@@ -80,6 +82,8 @@ struct VariationData {
     // these clusters DO carry soft clips into SOFTP2SV, so findsv can skip a soft clip already claimed by
     // a translocation cluster (this is how Java suppresses the chr18:18518112 split-read <INV>).
     std::map<std::string, std::vector<Sclip>> svffus, svrfus;
+    int sclipSeq = 0;   // creation counter for Sclip.insOrder
+    std::vector<std::string> svffusOrder, svrfusOrder;   // first-insertion order of the keys (Java HashMap bucket order ties)
     std::map<std::string, int> svfusfend, svfusrend;
     std::map<int, SVInfo> svInfoAt;             // position -> SV marker (pairs/splits/clusters)
     // StructuralVariantsProcessor.SOFTP2SV: soft-clip position -> the SV clusters whose dominant soft
@@ -112,7 +116,15 @@ public:
     // skipped (Java's reload uses a throwaway SVStructures).
     bool process(const Region& region, VariationData& out, bool reloadMode = false);
 
+    // -y: text printed as Scope.bam in the "TIME: Start/Finish parsing SAM" lines (default: the BAM path;
+    // the combineAnalysis merged pipeline uses "bam1:bam2"); quiet() suppresses them for the second
+    // parser of a merged pass (Java parses both BAMs in one CigarParser run).
+    CigarParser& label(const std::string& l) { label_ = l; return *this; }
+    CigarParser& quiet() { quiet_ = true; return *this; }
+
 private:
+    std::string label_;
+    bool quiet_ = false;
     const Config& cfg_;
     Reference& ref_;
     BamReader& bam_;

@@ -87,6 +87,8 @@ void Reference::load(const std::string& chr, int start, int end, int pad) {
     extra_.clear();
     genuine_.clear();
     genuine_.emplace_back(loadedStart_, loadedEnd());
+    jvLoaded_.clear();
+    jvAdd(loadedStart_, contigLen_ > 0 ? std::min(loadedEnd(), contigLen_) : loadedEnd());
 }
 
 void Reference::ensure(int start, int end, int pad) {

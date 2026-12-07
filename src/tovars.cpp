@@ -1,5 +1,6 @@
 #include "tovars.hpp"
 #include "util.hpp"
+#include "verbose.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -393,8 +394,20 @@ static Variant makePileupRef(const Config& cfg, const VariationData& vd, int pos
     return r;
 }
 
+namespace {
+// -y (ToVarsBuilder.java:89-90 / 169-170): segment banner and the end-of-variant-preparation TIME line.
+struct ToVarsLog {
+    bool on;
+    explicit ToVarsLog(const Region& r) : on(VERBOSE) {
+        if (on) vlog("Current segment: ", r.chr, ":", r.start, "-", r.end, " \n");
+    }
+    ~ToVarsLog() { if (on) vlog("TIME: Finish preparing vars:", jnow(), "\n"); }
+};
+} // namespace
+
 std::vector<Variant> callVariants(const Config& cfg, const Region& region,
                                   const VariationData& vd, Reference& ref) {
+    ToVarsLog tvLog(region);
     std::vector<Variant> result;
     const double freq = cfg.freq;
 
@@ -1032,6 +1045,7 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
 // unchanged.
 std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region& region,
                                                  const VariationData& vd, Reference& ref) {
+    ToVarsLog tvLog(region);
     std::vector<SomaticPosition> out;
     const double freq = cfg.freq;
 

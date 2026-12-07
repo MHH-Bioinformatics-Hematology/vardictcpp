@@ -28,6 +28,7 @@
 #define VARDICTCPP_VERSION "4"
 #endif
 #include <chrono>
+#include "verbose.hpp"
 #include "cigar_parser.hpp"
 #include "realigner.hpp"
 #include "tovars.hpp"
@@ -45,9 +46,9 @@ static void usage() {
       "Usage: vardictcpp -G ref.fa -b in.bam [-N sample] [-R chr:s-e | BED] [options]\n"
       "  -N optional: derived from the BAM name as VarDictJava does (-n regex supported).\n"
       "  Acted on: -G -b -N -n -R -c -S -E -g -x -d -z -k -f -r -B -q -Q -O -P -o -m -X -I -L -M -T -K -Y\n"
-      "            -w -W -A -F -p -t -h -i -J -j -D -DP -3 -u -UN -U/--nosv --deldupvar -V -a -chimeric -C -Z\n"
+      "            -w -W -A -F -p -t -h -i -J -j -D -DP -3 -u -UN -U/--nosv --deldupvar -V -a -chimeric -C -Z -y/--verbose\n"
       "            -fisher -mfreq -nmfreq --chunk -th/--threads\n"
-      "  Accepted but without effect: -v -y -VS -s -e\n"
+      "  Accepted but without effect: -v -VS -s -e\n"
       "  (-T is applied in the matching loop only; a few insertion rows still differ from Java.)\n"
       "  Somatic (paired) mode: -b 'tumor|normal' -N 'tumor|normal' (55-column output)\n"
       "  Amplicon (multiplex) mode: -a EDGE:FRACTION with an 8-column amplicon BED (38-column output)\n"
@@ -351,6 +352,7 @@ static int run(int argc, char** argv) {
                                          std::chrono::system_clock::now().time_since_epoch()).count();
         downsampleRng().seed(sd);
     }
+    verboseFlag() = c.y = has("y");              // -y / --verbose (Configuration.y)
     c.chromosomeNameIsNumber = has("C");      // RecordPreprocessor.getChrName
     c.debug = has("D");
     c.moveIndelsTo3 = has("3");
@@ -556,8 +558,46 @@ static int run(int argc, char** argv) {
     // (BAM2) pipeline with the TUMOR's final maxReadLength (SomaticMode.java:118), so the normal's
     // realignment/softclip window (2*maxReadLength) matches the tumor's read length, not its own. The
     // tumor (BAM1) and all simple-mode runs seed 0 (SomaticMode.java:107).
-    auto runPipeline = [&](Reference& ref, BamReader& b, const Region& region, int initMaxRL = 0) {
+    // VariationRealigner.process + StructuralVariantsProcessor.process on one VariationData (shared by the
+    // single-BAM pipeline and the combineAnalysis merged pipeline), with the -y banners.
+    auto realignAndFindSVs = [&](VariationData& vd, Reference& ref, const Region& region,
+                                 const std::vector<BamReader*>& bams, const SVReloadFn& reload) {
+        if (VERBOSE) vlog("TIME: Start realign: ", jnow(), "\n");   // VariationRealigner.java:83
+        if (c.performLocalRealignment) {   // VariationRealigner.java:87: -k 0 skips realignIndels()
+            if (VERBOSE) vlog("Start Realigndel\n");
+            realigndel(vd, ref, c, region, vd.maxReadLength, bams);
+            if (VERBOSE) vlog("Start Realignins\n");
+            realignins(vd, ref, c, region, vd.maxReadLength);
+            if (VERBOSE) vlog("Start Realignlgdel\n");
+            realignlgdel(vd, ref, c, region, vd.maxReadLength, reload, bams);
+            if (VERBOSE) vlog("Start Realignlgins30\n");
+            realignlgins30(vd, ref, c, region, vd.maxReadLength, bams);
+            if (VERBOSE) vlog("Start Realignlgins\n");
+            realignlgins(vd, ref, c, region, vd.maxReadLength, reload, bams);
+        }
+        // StructuralVariantsProcessor.findAllSVs (java:107-135) with its -y banners, in Java order.
+        if (!c.disableSV) {
+            if (VERBOSE) vlog("Start Structural Variants: DEL\n\n");
+            findDEL(vd, ref, c, region, vd.maxReadLength, reload);
+            if (VERBOSE) vlog("Start Structural Variants: INV\n\n");
+            findINV(vd, ref, c, region, vd.maxReadLength, reload, bams);
+            if (VERBOSE) vlog("Start Structural Variants\n\n");
+            findsv(vd, ref, c, region, vd.maxReadLength);
+            if (VERBOSE) vlog("Start Structural Variants: DEL discordant pairs only\n\n");
+            findDELdisc(vd, ref, c, region, vd.maxReadLength);
+            if (VERBOSE) vlog("Start Structural Variants: INV discordant pairs only\n\n");
+            findINVdisc(vd, ref, c, region, vd.maxReadLength);
+            if (VERBOSE) vlog("Start Structural Variants: DUP discordant pairs only\n\n");
+            findDUPdisc(vd, ref, c, region, vd.maxReadLength, reload);
+        }
+        adjSNV(vd, ref);
+        if (VERBOSE) { outputClipping(vd, c); vlog("TIME: Finish realign:", jnow(), "\n"); }   // java:94-96
+    };
+
+    auto runPipeline = [&](Reference& ref, BamReader& b, const Region& region, int initMaxRL = 0, bool logRef = true) {
+        if (VERBOSE && logRef) vlog("TIME: Getting REF: ", jnow(), "\n");   // ReferenceResource.java:90
         ref.load(region.chr, region.start, region.end, c.referenceExtension + c.numberNucleotideToExtend);
+        if (VERBOSE && logRef) vlog("TIME: Got REF: ", jnow(), "\n");   // ReferenceResource.java:127
         VariationData vd;
         vd.maxReadLength = initMaxRL;
         CigarParser(c, ref, b).process(region, vd);
@@ -570,22 +610,7 @@ static int run(int argc, char** argv) {
             Region rr; rr.chr = region.chr; rr.start = ms - 200; rr.end = me + 200; rr.gene = region.gene;
             CigarParser(c, ref, b).process(rr, vd, /*reloadMode=*/true);
         };
-        if (c.performLocalRealignment) {   // VariationRealigner.java:87: -k 0 skips realignIndels()
-            realigndel(vd, ref, c, region, vd.maxReadLength, {&b});
-            realignins(vd, ref, c, region, vd.maxReadLength);
-            realignlgdel(vd, ref, c, region, vd.maxReadLength, reload, {&b});
-            realignlgins30(vd, ref, c, region, vd.maxReadLength, {&b});
-            realignlgins(vd, ref, c, region, vd.maxReadLength, reload, {&b});
-        }
-        // StructuralVariantsProcessor.findAllSVs runs after realignment, before adjSNV. Ported paths,
-        // in Java order: findINV (pair-assisted <INV>), findsv (split-read <INV>), findDELdisc (<DEL>).
-        if (!c.disableSV) findDEL(vd, ref, c, region, vd.maxReadLength, reload);
-        if (!c.disableSV) findINV(vd, ref, c, region, vd.maxReadLength, reload, {&b});
-        if (!c.disableSV) findsv(vd, ref, c, region, vd.maxReadLength);
-        if (!c.disableSV) findDELdisc(vd, ref, c, region, vd.maxReadLength);
-        if (!c.disableSV) findINVdisc(vd, ref, c, region, vd.maxReadLength);
-        if (!c.disableSV) findDUPdisc(vd, ref, c, region, vd.maxReadLength, reload);
-        adjSNV(vd, ref);
+        realignAndFindSVs(vd, ref, region, {&b}, reload);
         return vd;
     };
 
@@ -593,31 +618,21 @@ static int run(int argc, char** argv) {
     // accumulate), then the same realign/SV/adjSNV sequence as runPipeline. Mirrors SomaticMode.pipeline
     // invoked with bam = bam1:bam2 inside SomaticPostProcessModule.combineAnalysis.
     auto runMergedPipeline = [&](Reference& ref, BamReader& b1, BamReader& b2, const Region& region) {
+        if (VERBOSE) vlog("TIME: Getting REF: ", jnow(), "\n");
         ref.load(region.chr, region.start, region.end, c.referenceExtension + c.numberNucleotideToExtend);
+        if (VERBOSE) vlog("TIME: Got REF: ", jnow(), "\n");
         VariationData vd;
-        CigarParser(c, ref, b1).process(region, vd);
-        CigarParser(c, ref, b2).process(region, vd);
+        const std::string mergedLabel = b1.path() + ":" + b2.path();   // Scope.bam of the merged pipeline
+        CigarParser(c, ref, b1).label(mergedLabel).process(region, vd);
+        CigarParser(c, ref, b2).label(mergedLabel).quiet().process(region, vd);
         if (!c.disableSV) filterSVStructures(vd, vd.maxReadLength);
         adjustMNP(vd, ref, c, region);
         auto reload = [&](int ms, int me) {
             Region rr; rr.chr = region.chr; rr.start = ms - 200; rr.end = me + 200; rr.gene = region.gene;
-            CigarParser(c, ref, b1).process(rr, vd, /*reloadMode=*/true);
-            CigarParser(c, ref, b2).process(rr, vd, /*reloadMode=*/true);
+            CigarParser(c, ref, b1).label(mergedLabel).process(rr, vd, /*reloadMode=*/true);
+            CigarParser(c, ref, b2).label(mergedLabel).quiet().process(rr, vd, /*reloadMode=*/true);
         };
-        if (c.performLocalRealignment) {   // VariationRealigner.java:87: -k 0 skips realignIndels()
-            realigndel(vd, ref, c, region, vd.maxReadLength, {&b1, &b2});
-            realignins(vd, ref, c, region, vd.maxReadLength);
-            realignlgdel(vd, ref, c, region, vd.maxReadLength, reload, {&b1, &b2});
-            realignlgins30(vd, ref, c, region, vd.maxReadLength, {&b1, &b2});
-            realignlgins(vd, ref, c, region, vd.maxReadLength, reload, {&b1, &b2});
-        }
-        if (!c.disableSV) findDEL(vd, ref, c, region, vd.maxReadLength, reload);
-        if (!c.disableSV) findINV(vd, ref, c, region, vd.maxReadLength, reload, {&b1, &b2});
-        if (!c.disableSV) findsv(vd, ref, c, region, vd.maxReadLength);
-        if (!c.disableSV) findDELdisc(vd, ref, c, region, vd.maxReadLength);
-        if (!c.disableSV) findINVdisc(vd, ref, c, region, vd.maxReadLength);
-        if (!c.disableSV) findDUPdisc(vd, ref, c, region, vd.maxReadLength, reload);
-        adjSNV(vd, ref);
+        realignAndFindSVs(vd, ref, region, {&b1, &b2}, reload);
         return vd;
     };
 
@@ -625,7 +640,9 @@ static int run(int argc, char** argv) {
         std::string buf;
         if (c.outputSplicing) {
             // SplicingMode: only the CigarParser pass; print intron counts in Java HashMap order.
+            if (VERBOSE) vlog("TIME: Getting REF: ", jnow(), "\n");
             ref.load(region.chr, region.start, region.end, 1200 + c.numberNucleotideToExtend);
+            if (VERBOSE) vlog("TIME: Got REF: ", jnow(), "\n");
             VariationData vd;
             CigarParser(c, ref, bam).process(region, vd);
             for (const auto& key : javaHashMapOrder(vd.spliceOrder))
@@ -640,7 +657,7 @@ static int run(int argc, char** argv) {
             VariationData vd1 = runPipeline(ref, bam, region);
             auto pos1 = callVariantsSomatic(c, region, vd1, ref);
             // BAM2 (normal) pipeline seeded with BAM1's maxReadLength (SomaticMode.java:118).
-            VariationData vd2 = runPipeline(ref, *bam2, region, vd1.maxReadLength);
+            VariationData vd2 = runPipeline(ref, *bam2, region, vd1.maxReadLength, false);
             auto pos2 = callVariantsSomatic(c, region, vd2, ref);
             int maxRL = std::max(vd1.maxReadLength, vd2.maxReadLength);
             // combineAnalysis callback: re-run the merged pipeline over a widened window and return the

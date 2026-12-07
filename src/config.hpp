@@ -45,6 +45,7 @@ struct Config {
     bool disableSV = false;   // -U / --nosv
     bool downsample = false;  // -Z given
     double downsampling = 0;  // -Z fraction: a read is DROPPED when nextDouble() <= downsampling
+    bool y = false;           // -y / --verbose: progress and diagnostics on stderr
     bool chromosomeNameIsNumber = false; // -C: strip a leading "chr" for chrLengths/noPassingReads lookups
     bool deleteDuplicateVariants = false; // --deldupvar
     int referenceExtension = 1200; // -Y

@@ -49,6 +49,21 @@ public:
     // Whether the FASTA index contains a sequence named `name` (used to catch chromosome-naming
     // mismatches such as "chr7" vs "7" before a run silently produces no calls).
     bool hasContig(const std::string& name) const { return fai_ && faidx_has_seq(fai_, name.c_str()); }
+    // -y only: bookkeeping that mirrors ReferenceResource's Reference.loadedRegions (windows
+    // [sequenceStart, sequenceEnd] of every getReference call) so the "TIME: Getting/Got REF" lines match
+    // Java even though this class stores the sequence differently.
+    int contigLength() const { return contigLen_; }
+    bool jvIsLoaded(int s, int e) const {                       // ReferenceResource.isLoaded
+        for (const auto& w : jvLoaded_) if (s >= w.s && e <= w.e) return true;
+        return false;
+    }
+    // referenceSequences.containsKey(p) for the Java windows (the last SEED_1 bases of a window that does
+    // not reach the contig end are not stored).
+    bool jvHas(int p) const {
+        for (const auto& w : jvLoaded_) if (p >= w.s && p <= w.eff) return true;
+        return false;
+    }
+    void jvAdd(int s, int e) { jvLoaded_.push_back({s, e, (contigLen_ > 0 && e >= contigLen_) ? e : e - SEED_1}); }
     int loadedStart() const { return loadedStart_; }
     int loadedEnd() const { return loadedStart_ + (int)seq_.size() - 1; }
 
@@ -130,6 +145,8 @@ private:
     // these genuine windows -- otherwise indexing padding/other segments invents spurious unique k-mers
     // (e.g. a far-off findMatchRev hit that fabricates an <INV>). See ensure()/buildSeed().
     std::vector<std::pair<int,int>> genuine_;
+    struct JvWin { int s, e, eff; };
+    std::vector<JvWin> jvLoaded_;   // -y: Java loadedRegions emulation
     // Seed index is built lazily on first seedUnique() query and invalidated whenever the loaded window
     // changes. Most regions never hit the SV/large-indel realignment paths that consume it.
     mutable bool seedBuilt_ = false;

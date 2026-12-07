@@ -1,5 +1,6 @@
 #include "cigar_modifier.hpp"
 #include "util.hpp"
+#include "verbose.hpp"
 #include <regex>
 
 namespace vardict {
@@ -340,6 +341,7 @@ void modifyCigar(int& position, Cig& cig, std::string& seq, std::vector<int>& qu
             if (el >= Reference::SEED_2) {
                 int sp = ref.seedUnique(reverseComplement(seq.substr(0, el)).substr(0, Reference::SEED_2));
                 if (sp > 0 && std::abs(position - sp) < 2 * maxReadLength) {
+                    if (VERBOSE) vlog(reverseComplement(seq.substr(0, el)), " at 5' is a chimeric at ", position, " by SEED ", Reference::SEED_2, "\n");   // CigarModifier.java:101
                     cig.erase(cig.begin()); seq = seq.substr(el); qual.erase(qual.begin(), qual.begin() + el);
                 }
             }
@@ -349,6 +351,7 @@ void modifyCigar(int& position, Cig& cig, std::string& seq, std::vector<int>& qu
                 std::string rc = reverseComplement(seq.substr(seq.size() - el, el));
                 int sp = ref.seedUnique(rc.substr(rc.size() - Reference::SEED_2, Reference::SEED_2));
                 if (sp > 0 && std::abs(position - sp) < 2 * maxReadLength) {
+                    if (VERBOSE) vlog(rc, " at 3' is a chimeric at ", position, " by SEED ", Reference::SEED_2, "\n");   // CigarModifier.java:128
                     cig.pop_back(); seq = seq.substr(0, seq.size() - el); qual.resize(qual.size() - el);
                 }
             }

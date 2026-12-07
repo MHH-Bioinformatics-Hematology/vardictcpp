@@ -1,5 +1,6 @@
 #include "cigar_parser.hpp"
 #include "util.hpp"
+#include "verbose.hpp"
 #include "cigar_modifier.hpp"
 #include <htslib/sam.h>
 #include <htslib/hts.h>
@@ -145,12 +146,15 @@ static void prepareSVStructures(const bam1_t* b, const Cig& cigv, int start,
         // build a fusion cluster keyed by the mate chromosome name, then bump the disc count of any
         // nearby DEL/DUP/INV cluster (<= MINSVPOS). No fusion variant is emitted, but the cluster's
         // soft clips feed SOFTP2SV so findsv can skip a soft clip claimed by this translocation.
-        if (c.mtid >= 0 && lqseq > Config::MINMAPBASE) {   // mate mapped to a named contig
-            const char* mn = sam_hdr_tid2name(hdr, c.mtid);
-            std::string mchr = mn ? mn : "";
+        if (lqseq > Config::MINMAPBASE) {   // Java: mchr = getMateReferenceName(record) ("*" for an unplaced mate)
+            const char* mn = c.mtid >= 0 ? sam_hdr_tid2name(hdr, c.mtid) : nullptr;
+            std::string mchr = mn ? mn : "*";
             if (!mchr.empty()) {
-                if (readDirNum == 1) {
+                if (mcSkip || mqSkip) {
+                    // CigarParser.java:2226-2231: MC/MQ-flagged reads build no fusion cluster (disc bumps below still apply)
+                } else if (readDirNum == 1) {
                     auto it = out.svffus.find(mchr);
+                    if (it == out.svffus.end()) out.svffusOrder.push_back(mchr);
                     if (it == out.svffus.end() || start - out.svfusfend[mchr] > CDIST) {
                         Sclip sc; sc.varsCount = 0; out.svffus[mchr].push_back(sc);
                     }
@@ -160,6 +164,7 @@ static void prepareSVStructures(const bam1_t* b, const Cig& cigv, int start,
                     out.svffus[mchr].back().disc++;
                 } else {
                     auto it = out.svrfus.find(mchr);
+                    if (it == out.svrfus.end()) out.svrfusOrder.push_back(mchr);
                     if (it == out.svrfus.end() || start - out.svfusrend[mchr] > CDIST) {
                         Sclip sc; sc.varsCount = 0; out.svrfus[mchr].push_back(sc);
                     }
@@ -265,7 +270,7 @@ static void prepareSVStructures(const bam1_t* b, const Cig& cigv, int start,
 // of library construction and processSoftClip returns without storing/counting it. `position` is the
 // (modifyCigar-adjusted) read alignment start; `dir` is the read's reverse-strand flag.
 static bool isReadChimericWithSA(const bam1_t* b, int position, bool dir, bool is5Side,
-                                 int maxReadLength, bam_hdr_t* hdr) {
+                                 int maxReadLength, bam_hdr_t* hdr, const Cig& cigar) {
     uint8_t* sa = bam_aux_get(const_cast<bam1_t*>(b), "SA");
     if (!sa) return false;
     const char* saStr = bam_aux2Z(sa);
@@ -289,8 +294,14 @@ static bool isReadChimericWithSA(const bam1_t* b, int position, bool dir, bool i
     const char* rn = sam_hdr_tid2name(hdr, b->core.tid);
     std::string readChrom = rn ? rn : "";
     bool dirMatch = (dir && saForward) || (!dir && !saForward);
-    return dirMatch && saChrom == readChrom
+    bool res = dirMatch && saChrom == readChrom
            && (std::abs(saPos - position) < 2 * maxReadLength) && cigMatch;
+    if (res && VERBOSE) {   // CigarParser.java:1836
+        std::string cs; for (auto& e : cigar) { cs += std::to_string(e.first); cs += e.second; }
+        vlog(bam_get_qname(b), " ", readChrom, " ", position, " ", (int)b->core.qual, " ", cs,
+             " is ignored as chimeric with SA: ", saPos, ",", saStrand, ",", saCigar, "\n");
+    }
+    return res;
 }
 
 bool CigarParser::process(const Region& region, VariationData& out, bool reloadMode) {
@@ -298,6 +309,19 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
     samFile*    fp  = bam_.fp();
     hts_idx_t*  idx = bam_.idx();
     bam_hdr_t*  hdr = bam_.hdr();
+
+    // -y (CigarParser.java:82-98): TIME lines around the SAM parsing of this region.
+    struct ParseLog {
+        const std::string* lab; const Region& r; const Config& c; bool on;
+        ~ParseLog() {
+            if (on) vlog("TIME: Finish parsing SAM: ", jnow(), " ", *lab, " ", chrNameFor(c.chromosomeNameIsNumber, r.chr),
+                         ":", r.start, "-", r.end, "\n");
+        }
+    };
+    const std::string parseLabel = label_.empty() ? bam_.path() : label_;
+    ParseLog parseLog{&parseLabel, region, cfg_, VERBOSE && !quiet_};
+    if (parseLog.on)
+        vlog("TIME: Start parsing SAM: ", jnow(), " ", parseLabel, " ", region.chr, ":", region.start, "-", region.end, "\n");
 
     int tid = bam_name2id(hdr, region.chr.c_str());
     if (tid < 0) { // try toggling chr prefix
@@ -344,7 +368,15 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
         if (cfg_.downsample && downsampleRng().nextDouble() <= cfg_.downsampling) continue;
         if (cfg_.hasMappingQuality && (int)c.qual < cfg_.mappingQuality) continue;   // -Q (RecordPreprocessor.java:117)
         if ((c.flag & BAM_FSECONDARY) && !cfg_.samFilterIsZeroStr) continue;
-        if (c.flag & BAM_FUNMAP) continue;
+        if (c.flag & BAM_FUNMAP) {
+            // Java still reaches the NM test for an unmapped read that carries a CIGAR (only possible with -F 0)
+            if (VERBOSE && c.n_cigar > 0 && !bam_aux_get(b, "nM") && !bam_aux_get(b, "NM")) {
+                kstring_t ks = {0, 0, nullptr};
+                if (sam_format1(hdr, b, &ks) >= 0) vwrite(vcat("No NM tag for mismatches. ", ks.s, "\n\n"));
+                free(ks.s);
+            }
+            continue;
+        }
         if (c.n_cigar == 0 || c.l_qseq == 0) continue;
         // CigarParser.java:319: supplementary alignments are ignored unless -F is the string "0".
         if ((c.flag & BAM_FSUPPLEMENTARY) && !cfg_.samFilterIsZeroStr) continue;
@@ -368,6 +400,11 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
             }
             nm = (double)bam_aux2i(aux) - (double)insDelLen;
             haveNM = true;
+        }
+        if (!haveNM && VERBOSE) {   // CigarParser.java:243: record.getSAMString() ends with a newline, println adds one
+            kstring_t ks = {0, 0, nullptr};
+            if (sam_format1(hdr, b, &ks) >= 0) vwrite(vcat("No NM tag for mismatches. ", ks.s, "\n\n"));
+            free(ks.s);
         }
         // VarDict (CigarParser): "reads with mismatches more than INT will be filtered and ignored"
         // (gaps not counted). Skip the whole read when NM - indels exceeds -m (default 8).
@@ -1060,7 +1097,7 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                     uint8_t* saTag = bam_aux_get(b, "SA");
                     bool skipClip = false;
                     if (len >= 20 && saTag) {
-                        skipClip = isReadChimericWithSA(b, readStart, reverse, is5, out.maxReadLength, hdr);
+                        skipClip = isReadChimericWithSA(b, readStart, reverse, is5, out.maxReadLength, hdr, cigv);
                     } else if (len >= Reference::SEED_1) {
                         int refCursor = is5 ? readStart : rpos;   // Java `start` at this clip
                         int sp;
@@ -1071,7 +1108,12 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                             std::string rc = reverseComplement(bseq.substr(bseq.size() - len, len));
                             sp = ref_.seedUnique(rc.substr(rc.size() - Reference::SEED_1, Reference::SEED_1));
                         }
-                        if (sp > 0 && std::abs(refCursor - sp) < 2 * out.maxReadLength) skipClip = true;
+                        if (sp > 0 && std::abs(refCursor - sp) < 2 * out.maxReadLength) {
+                            skipClip = true;
+                            if (VERBOSE)   // CigarParser.java:1154 / 1235 (start was reset to position)
+                                vlog(is5 ? reverseComplement(bseq.substr(0, len)) : reverseComplement(bseq.substr(bseq.size() - len, len)),
+                                     is5 ? " at 5' is a chimeric at " : " at 3' is a chimeric at ", readStart, " by SEED ", Reference::SEED_1, "\n");
+                        }
                     }
                     if (skipClip) { qpos += len; carryOffset = 0; break; }
                 }
@@ -1103,6 +1145,7 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                         }
                         if (hq >= 1 && hq > lowq && st >= rlo && st <= rhi) {
                             Sclip& sc = out.softClips5End[st];
+                            if (!sc.insOrder) sc.insOrder = ++out.sclipSeq;
                             for (int si = el - 1; el - si <= hq; --si) {
                                 char ch = bseq[si];
                                 int idx = el - 1 - si;
@@ -1139,6 +1182,7 @@ bool CigarParser::process(const Region& region, VariationData& out, bool reloadM
                         }
                         if (hq >= 1 && hq > lowq && st >= rlo && st <= rhi) {
                             Sclip& sc = out.softClips3End[st];
+                            if (!sc.insOrder) sc.insOrder = ++out.sclipSeq;
                             for (int si = 0; si < hq; ++si) {
                                 char ch = bseq[qp + si];
                                 sc.nt[si][ch]++;
