@@ -13,7 +13,8 @@ namespace vardict {
 // ------------------------------------------------------------------------------------------------
 // RegionBuilder.buildAmpRegions
 // ------------------------------------------------------------------------------------------------
-std::vector<std::vector<Region>> buildAmpRegions(const std::vector<std::string>& segRaws, const Config& cfg) {
+std::vector<std::vector<Region>> buildAmpRegions(const std::vector<std::string>& segRaws, const Config& cfg,
+                                                      const std::function<std::string(const std::string&)>& fixChr) {
     // AMP_BED_ROW_FORMAT = new BedRowFormat(chr 0, start 1, end 2, thickStart 6, thickEnd 7, gene 3)
     std::map<std::string, std::vector<Region>> tsegs; // chr -> regions (insertion order preserved below)
     std::vector<std::string> chrOrder;
@@ -24,7 +25,7 @@ std::vector<std::vector<Region>> buildAmpRegions(const std::vector<std::string>&
         while (std::getline(ss, tok, '\t')) f.push_back(tok);
         if (f.size() < 8) continue;
         Region r;
-        r.chr = f[0];
+        r.chr = fixChr ? fixChr(f[0]) : f[0];   // RegionBuilder.java:143 correctChromosome
         int start = std::stoi(f[1]);
         int end = std::stoi(f[2]);
         r.gene = f[3];
