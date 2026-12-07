@@ -52,6 +52,7 @@ struct Config {
     int numberNucleotideToExtend = 0; // -x
     int samFilterFlag = 0x504; // -F
     bool performLocalRealignment = true; // -k (CigarModifier + realignment)
+    bool outputSplicing = false; // -i
     bool chimeric = false;    // --chimeric
     static constexpr int LOWQUAL = 10;
     bool doPileup = false;    // -p
