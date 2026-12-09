@@ -83,7 +83,7 @@ lines and wrapper scripts work unchanged.
 |---|---|---|
 | `-G` | FILE | Reference FASTA. Auto-indexed with htslib `faidx`, so no `samtools faidx` step is needed. **Required.** |
 | `-b` | FILE | Input BAM/CRAM. Somatic (paired) mode: `-b 'tumor.bam\|normal.bam'`. **Required.** |
-| `-N` | STR | Sample name. Somatic mode: `-N 'tumor\|normal'`. **Required.** |
+| `-N` | STR | Sample name. Somatic mode: `-N 'tumor\|normal'`. Derived from the BAM file name when omitted, as VarDict does (`-n` regex supported). |
 | `-R` | chr:start-end | Call a single region. The whole region is held in memory at once, so use a BED or `--chunk` for large intervals. |
 | _(BED)_ | path | Positional BED of target intervals to call. |
 | `-c -S -E -g` | INT | 1-based BED column indices for chromosome, start, end and gene/name (e.g. `-c 1 -S 2 -E 3 -g 4`). |
@@ -104,6 +104,10 @@ lines and wrapper scripts work unchanged.
 | `-mfreq` / `-nmfreq` | FLOAT | MSI monomer / non-monomer variant-frequency thresholds (0.25 / 0.1). |
 | `-k` | 0\|1 | Local realignment (on). |
 | `-t` | | Remove duplicate reads before calling. |
+| `-Z` / `--downsample` | FLOAT | Keep roughly this fraction of reads (e.g. 0.7), as VarDict does (java.util.Random semantics). |
+| `--seed` | INT | vardictcpp extension: seed for `-Z`, so a downsampled run is reproducible (at `-th 1`). |
+| `-C` | | Chromosome names are numbers: strip `chr` when looking up contig lengths, as VarDict does. |
+| `-y` / `--verbose` | | VarDict's progress and diagnostic messages on stderr. |
 | `--vcf` | | Write VCF directly (in-C++ strand-bias Fisher test + var2vcf). Default output is VarDict simple-mode TSV. |
 | `-th` / `--threads` | INT | Region-parallel worker threads (1). Output is byte-identical regardless of thread count. |
 
