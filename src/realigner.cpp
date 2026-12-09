@@ -1035,9 +1035,19 @@ void realigndel(VariationData& vd, Reference& ref, const Config& cfg, const Regi
         int p = tmp[i].position; const std::string& vn = tmp[i].desc;
         auto pit = NIV.find(p); if (pit == NIV.end()) continue;
         auto vit = pit->second.find(vn); if (vit == pit->second.end()) continue;
-        auto amp = vn.find('&');
-        if (amp != std::string::npos && vn[0] == '-') {
-            std::string tnkey = vn.substr(0, amp);
+        // VariationRealigner.java:641 MINUS_NUMBER_AMP_ATGCs_END = (-\d+)&[ATGC]+$ , unanchored find():
+        // "-2^GTCCC&AAA" does not match (the digits must be followed directly by '&').
+        std::string tnkey;
+        for (size_t s0 = 0; s0 < vn.size() && tnkey.empty(); ++s0) {
+            if (vn[s0] != '-') continue;
+            size_t e = s0 + 1;
+            while (e < vn.size() && vn[e] >= '0' && vn[e] <= '9') ++e;
+            if (e == s0 + 1 || e >= vn.size() || vn[e] != '&' || e + 1 >= vn.size()) continue;
+            bool ok = true;
+            for (size_t k = e + 1; k < vn.size(); ++k) if (!std::strchr("ATGC", vn[k]) || vn[k] == 0) { ok = false; break; }
+            if (ok) tnkey = vn.substr(s0, e - s0);
+        }
+        if (!tnkey.empty()) {
             auto tit = pit->second.find(tnkey);
             if (tit != pit->second.end() && vit->second.varsCount < tit->second.varsCount) {
                 adjCnt(tit->second, vit->second); pit->second.erase(vit);

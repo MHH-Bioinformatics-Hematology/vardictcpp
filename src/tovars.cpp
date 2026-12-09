@@ -84,6 +84,19 @@ static void applyComplexGrammar(const std::string& descriptionString, Reference&
     }
 }
 
+// ToVarsBuilder.java:833-837: when the description matches HASH_GROUP_CARET_GROUP "#(.+)\\^(.+)",
+// genotype1current and genotype2 get replaceFirst("#","m") then replaceFirst("\\^","i") before the
+// later global cleanup (& and # removed, ^ -> i).
+static void hashCaretGenotype(const std::string& descriptionString, std::string& g1, std::string& g2) {
+    auto hp = descriptionString.find('#');
+    auto cp = descriptionString.rfind('^');
+    if (hp == std::string::npos || cp == std::string::npos || !(cp > hp + 1 && cp + 1 < descriptionString.size())) return;
+    for (std::string* g : {&g1, &g2}) {
+        auto h = g->find('#'); if (h != std::string::npos) (*g)[h] = 'm';
+        auto c = g->find('^'); if (c != std::string::npos) (*g)[c] = 'i';
+    }
+}
+
 // CRISPR mode (-J): move an indel toward the cutting site (ToVarsBuilder.java:849-905). Runs on the final
 // alleles/positions of every variant just before the flanking sequences are cut, using the MSI shift3.
 static std::string classifyType(const std::string& ref, const std::string& alt);
@@ -883,6 +896,7 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
                     }
                 }
 
+                hashCaretGenotype(allele, g1, g2);
                 std::string genotype = g1 + "/" + g2;
                 std::string cleaned;
                 for (char ch : genotype) { if (ch == '&' || ch == '#') continue; cleaned += (ch == '^') ? 'i' : ch; }
@@ -990,6 +1004,7 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
                 var.startPosition = startPos;
                 var.endPosition = endPos;
                 {
+                    hashCaretGenotype(allele, g1, g2);
                     std::string genotype = g1 + "/" + g2;
                     std::string cleaned;
                     for (char ch : genotype) { if (ch == '&' || ch == '#') continue; cleaned += (ch == '^') ? 'i' : ch; }
@@ -1458,6 +1473,7 @@ std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region
                         gEnd += (int)vextra.size();
                     }
                 }
+                hashCaretGenotype(allele, g1, g2);
                 std::string genotype = g1 + "/" + g2;
                 std::string cleaned;
                 for (char ch : genotype) { if (ch == '&' || ch == '#') continue; cleaned += (ch == '^') ? 'i' : ch; }
@@ -1543,6 +1559,7 @@ std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region
                 var.startPosition = startPos;
                 var.endPosition = endPos;
                 {
+                    hashCaretGenotype(allele, g1, g2);
                     std::string genotype = g1 + "/" + g2;
                     std::string cleaned;
                     for (char ch : genotype) { if (ch == '&' || ch == '#') continue; cleaned += (ch == '^') ? 'i' : ch; }
