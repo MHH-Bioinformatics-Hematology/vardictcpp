@@ -65,10 +65,11 @@ static void appendVariantFisher(std::string& out, const Config& cfg, const Regio
     // hifreq/nm use fixed DecimalFormat (not stripped), "0" when zero.
     char hbuf[64]; std::string hiaf;
     if (v.hifreq == 0) hiaf = "0"; else { std::snprintf(hbuf, sizeof(hbuf), "%.4f", v.hifreq); hiaf = hbuf; }
-    std::string exaf  = getRounded(4, v.extrafreq);
+    std::string exaf  = getRounded(4, roundHalfEven(4, v.extrafreq));   // stored pre-rounded in Java: tiny -> "0", not "0."
     std::string msi   = getRounded(3, v.msi);
     std::string nm;
-    if (v.nm > 0) { char nbuf[64]; std::snprintf(nbuf, sizeof(nbuf), "%.1f", v.nm); nm = nbuf; } else nm = "0";
+    // Java stores NM pre-rounded to 1 dp; a tiny mean (e.g. 0.04) is then 0 and prints "0", not "0.0".
+    if (roundHalfEven(1, v.nm) > 0) { char nbuf[64]; std::snprintf(nbuf, sizeof(nbuf), "%.1f", v.nm); nm = nbuf; } else nm = "0";
     std::string dup   = getRounded(2, v.duprate);
 
     // Size to the variable-length content (see appendVariant); a fixed buffer truncates large complex

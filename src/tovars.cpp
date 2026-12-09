@@ -680,7 +680,7 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
             var.qstd  = v.qstd ? 1 : 0;
             var.hicnt = v.highQualityReadsCount;
             var.hicov = hicov;
-            var.hifreq = hicov > 0 ? (double)v.highQualityReadsCount / hicov : 0;
+            var.hifreq = round4(hicov > 0 ? (double)v.highQualityReadsCount / hicov : 0);   // Java stores HiAF pre-rounded (ToVarsBuilder roundHalfEven "0.0000"): tiny non-zero prints "0"
             var.extrafreq = (v.extracnt != 0 && ttcov > 0) ? (double)v.extracnt / ttcov : 0;
             var.qratio = v.lowQualityReadsCount > 0
                        ? (double)v.highQualityReadsCount / v.lowQualityReadsCount
@@ -995,7 +995,7 @@ std::vector<Variant> callVariants(const Config& cfg, const Region& region,
                     for (char ch : genotype) { if (ch == '&' || ch == '#') continue; cleaned += (ch == '^') ? 'i' : ch; }
                     var.genotype = cleaned;
                 }
-                var.hifreq = insHicov > 0 ? (double)v.highQualityReadsCount / insHicov : 0;
+                var.hifreq = round4(insHicov > 0 ? (double)v.highQualityReadsCount / insHicov : 0);   // Java stores HiAF pre-rounded (ToVarsBuilder roundHalfEven "0.0000"): tiny non-zero prints "0"
                 var.duprate = vd.duprate();
                 if (!complexIns) {   // MSI is skipped for complex insertions (proceedVrefIsInsertion not called)
                     std::string ins = allele.substr(1);
@@ -1290,7 +1290,7 @@ std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region
             var.qstd  = v.qstd ? 1 : 0;
             var.hicnt = v.highQualityReadsCount;
             var.hicov = hicov;
-            var.hifreq = hicov > 0 ? (double)v.highQualityReadsCount / hicov : 0;
+            var.hifreq = round4(hicov > 0 ? (double)v.highQualityReadsCount / hicov : 0);   // Java stores HiAF pre-rounded (ToVarsBuilder roundHalfEven "0.0000"): tiny non-zero prints "0"
             var.extrafreq = (v.extracnt != 0 && ttcov > 0) ? (double)v.extracnt / ttcov : 0;
             var.qratio = v.lowQualityReadsCount > 0
                        ? (double)v.highQualityReadsCount / v.lowQualityReadsCount
@@ -1548,7 +1548,7 @@ std::vector<SomaticPosition> callVariantsSomatic(const Config& cfg, const Region
                     for (char ch : genotype) { if (ch == '&' || ch == '#') continue; cleaned += (ch == '^') ? 'i' : ch; }
                     var.genotype = cleaned;
                 }
-                var.hifreq = insHicov > 0 ? (double)v.highQualityReadsCount / insHicov : 0;
+                var.hifreq = round4(insHicov > 0 ? (double)v.highQualityReadsCount / insHicov : 0);   // Java stores HiAF pre-rounded (ToVarsBuilder roundHalfEven "0.0000"): tiny non-zero prints "0"
                 var.duprate = vd.duprate();
                 if (!complexIns) {   // MSI is skipped for complex insertions (proceedVrefIsInsertion not called)
                     std::string ins = allele.substr(1);

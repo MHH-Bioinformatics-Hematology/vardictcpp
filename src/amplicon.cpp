@@ -181,11 +181,11 @@ static void appendAmpliconRowFisher(std::string& out, const Config& cfg, const R
     std::string mq    = getRndF(1, rheF(1, v.mapq));
     std::string sn    = getRndF(3, v.qratio);
     std::string hiaf; if (v.hifreq == 0) hiaf = "0"; else { char h[64]; std::snprintf(h, sizeof(h), "%.4f", v.hifreq); hiaf = h; }
-    std::string exaf  = getRndF(4, v.extrafreq);
+    std::string exaf  = getRndF(4, rheF(4, v.extrafreq));   // stored pre-rounded in Java: tiny -> "0", not "0."
     std::string msi   = getRndF(3, v.msi);
     // nm_f: fixed DecimalFormat("0.0"), not stripped (matches Java's create_amplicon_variant_40columns).
     std::string nm    = "0";
-    if (v.nm > 0) { char n[64]; std::snprintf(n, sizeof(n), "%.1f", v.nm); nm = n; }
+    if (rheF(1, v.nm) > 0) { char n[64]; std::snprintf(n, sizeof(n), "%.1f", v.nm); nm = n; }   // Java tests the pre-rounded NM
     const char* geno  = v.genotype.empty() ? "0" : v.genotype.c_str();
     const char* bias  = v.bias.empty() ? "0" : v.bias.c_str();
     std::vector<char> buf(768 + cfg.sample.size() + rg.gene.size() + rg.chr.size()
@@ -236,7 +236,7 @@ static void appendAmpliconRow(std::string& out, const Config& cfg, const Region&
     std::string mq    = fmt(variant.mapq, "%.1f");
     std::string sn    = fmt(variant.qratio, "%.3f");
     std::string hiaf  = fmt(variant.hifreq, "%.4f");
-    std::string exaf  = fmt(variant.extrafreq, "%.4f");
+    std::string exaf  = fmt(rheF(4, variant.extrafreq), "%.4f");   // pre-rounded as in Java
     std::string msi   = fmt(variant.msi, "%.3f");
     std::string nm    = variant.nm > 0 ? fmt(variant.nm, "%.1f") : std::string("0");
     const char* geno  = variant.genotype.empty() ? "0" : variant.genotype.c_str();
