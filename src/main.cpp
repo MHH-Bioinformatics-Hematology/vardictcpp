@@ -25,7 +25,7 @@
 #include "util.hpp"
 
 #ifndef VARDICTCPP_VERSION
-#define VARDICTCPP_VERSION "4"
+#define VARDICTCPP_VERSION "5"
 #endif
 #include <chrono>
 #include "verbose.hpp"
